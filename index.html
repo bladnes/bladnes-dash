@@ -117,7 +117,7 @@ tr.ret-hi td{background:#21171a}
 <body>
 <div class="wrap">
   <h1>Bladnes — дашборд продаж</h1>
-  <div class="sub" id="meta"><span class="ver">сборка 14.12</span>
+  <div class="sub" id="meta"><span class="ver">сборка 14.13</span>
     Источник: архив заказов (заполняется вебхуком Тильды) · <span id="upd"></span></div>
 
   <div id="loading" class="msg">Загружаю данные из архива…</div>
@@ -136,8 +136,7 @@ tr.ret-hi td{background:#21171a}
           <option value="unpaid">Только неоплаченные</option>
         </select>
       </div>
-      <div class="f"><label>Категория</label><select id="cat"><option value="">Все</option></select></div>
-      <div class="f"><label>Источник (utm)</label><select id="utm"><option value="">Все</option></select></div>
+      <div class="f"><label>Категория</label><select id="cat" title="Что купили. Заказ попадает в категорию, если в нём есть такая вещь. В смешанном заказе в цифры идёт только эта вещь, а эквайринг и доставка делятся между вещами пропорционально цене — как в таблице «Товары»"><option value="">Все</option></select></div>
       <div class="f"><label>&nbsp;</label><button id="reset">Сбросить</button></div>
       <div class="f"><label>&nbsp;</label><button id="reload">Обновить</button></div>
       <div class="f"><label>&nbsp;</label><button id="csv">Скачать CSV</button></div>
@@ -672,7 +671,7 @@ function onData(resp){
       delivery: String(parseCell(c[7]) || ''),
       delivPrice,
       utm: String(parseCell(c[9]) || '').trim() || '(нет)',
-      cat: String(parseCell(c[10]) || '').trim() || '(нет)',
+      cats: [],                           // категории товаров заказа — заполняет setCats() (сборка 14.13)
       promo: String(parseCell(c[11]) || '').trim(),
       discount: num(parseCell(c[13])),
       // эквайринг по факту из CloudPayments (поле 22) и способ оплаты (23).
@@ -696,6 +695,7 @@ function onData(resp){
   RAW.forEach(r => { if (r.returned)
     r.retShip = Math.round(r.delivPrice || avg(bySvc.get(r.delivery) || []) || avgAll); });
   buildProdIndex();                   // для поиска по товарам
+  setCats();                          // категория каждой позиции — по типу вещи из PROD_IDX
   document.getElementById('loading').style.display = 'none';
   document.getElementById('app').style.display = '';
   setUpd();
@@ -730,7 +730,7 @@ function months(){
 function initFilters(){
   // запоминаем выбранные фильтры, чтобы «Обновить» их не сбрасывало
   const keep = {};
-  ['period','status','cat','utm','from','to'].forEach(id => {
+  ['period','status','cat','from','to'].forEach(id => {
     const el = document.getElementById(id); if (el) keep[id] = el.value;
   });
   const p = document.getElementById('period');
@@ -747,13 +747,12 @@ function initFilters(){
         return `<option value="m:${m}">${MONTHS[+mm-1]} ${y}</option>`;
       }).join('')
     + '<option value="custom">Свой диапазон</option>';
-  fillSel('cat', [...new Set(RAW.map(r => r.cat))].sort());
-  fillSel('utm', [...new Set(RAW.map(r => r.utm))].sort());
-  ['period','status','cat','utm'].forEach(id => document.getElementById(id).onchange = render);
+  fillCats();
+  ['period','status','cat'].forEach(id => document.getElementById(id).onchange = render);
   ['from','to'].forEach(id => document.getElementById(id).onchange = () => { document.getElementById('period').value='custom'; render(); });
   document.getElementById('reset').onclick = () => {
     document.getElementById('period').value='all'; document.getElementById('status').value='all';
-    document.getElementById('cat').value=''; document.getElementById('utm').value='';
+    document.getElementById('cat').value='';
     document.getElementById('from').value=''; document.getElementById('to').value='';
     document.getElementById('prodQ').value=''; render();
   };
@@ -777,9 +776,18 @@ function initFilters(){
     } else el.value = v;
   });
 }
-function fillSel(id, vals){
-  const el = document.getElementById(id);
-  el.innerHTML = '<option value="">Все</option>' + vals.map(v => `<option value="${v.replace(/"/g,'&quot;')}">${v}</option>`).join('');
+// список «Категория»: группы в порядке CAT_GROUPS, внутри — в порядке строк PROD_TYPES;
+// показываем только категории, которые хоть раз продавались
+function fillCats(){
+  const have = new Set(RAW.flatMap(r => r.cats));
+  const opt = c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`;
+  let h = '<option value="">Все</option>';
+  CAT_GROUPS.forEach(g => {
+    const cs = [...new Set(PROD_TYPES.filter(t => t.grp === g).map(t => t.cat))].filter(c => have.has(c));
+    if (cs.length) h += `<optgroup label="${escHtml(g)}">` + cs.map(opt).join('') + '</optgroup>';
+  });
+  if (have.has(CAT_OTHER)) h += opt(CAT_OTHER);
+  document.getElementById('cat').innerHTML = h;
 }
 function range(){
   const p = document.getElementById('period').value;
@@ -802,16 +810,36 @@ function range(){
 function nonDateOk(r){
   const st = document.getElementById('status').value;
   const cat = document.getElementById('cat').value;
-  const utm = document.getElementById('utm').value;
   return (st === 'all' || (st === 'paid' ? r.paid : !r.paid))
-    && (!cat || r.cat === cat) && (!utm || r.utm === utm);
+    && (!cat || r.cats.includes(cat));
 }
 function filtered(){
   const [a,b] = range();
   if (document.getElementById('period').value !== 'custom'){
     document.getElementById('from').value = a; document.getElementById('to').value = b;
   }
-  return RAW.filter(r => r.date >= a && r.date <= b && nonDateOk(r));
+  return catSlice(RAW.filter(r => r.date >= a && r.date <= b && nonDateOk(r)));
+}
+// Выбрана категория (сборка 14.13) — от смешанного заказа остаётся только её часть: позиции этой
+// категории, их выручка и себестоимость. Эквайринг, доставка, доплата покупателя, скидка и обратная
+// доставка делятся между позициями пропорционально их сумме — то же правило, что в таблице «Товары»
+// (productAgg). Поэтому сумма по всем категориям даёт ровно цифры без фильтра. Заказ из одной
+// категории не меняется. src — исходный заказ целиком.
+function catSlice(rows){
+  const cat = document.getElementById('cat').value;
+  if (!cat) return rows;
+  return rows.map(r => {
+    const its = r.items.filter(it => it.cat === cat);
+    if (its.length === r.items.length) return r;
+    const all = sum(r.items, it => it.sum), part = sum(its, it => it.sum);
+    const k = all ? part / all : sum(its, it => it.qty) / Math.max(1, r.units);
+    let cogs = 0, noCostQty = 0, noCostSum = 0;
+    its.forEach(it => { if (it.cost === null){ noCostQty += it.qty; noCostSum += it.sum; } else cogs += it.cost * it.qty; });
+    return {...r, src: r, cats: [cat], items: its, units: sum(its, it => it.qty), cogs, noCostQty, noCostSum,
+      price: r.price * k, goods: r.goods * k, subtotal: r.subtotal * k, received: r.received * k,
+      shipPaid: r.shipPaid * k, ourLog: r.ourLog * k, delivPrice: r.delivPrice * k,
+      discount: r.discount * k, retShip: r.retShip * k, acqFact: r.acqFact === null ? null : r.acqFact * k};
+  });
 }
 
 /* ---------- экономика заказа ---------- */
@@ -1607,23 +1635,39 @@ const METRICS = {orders:'Заказы', units:'Штуки', revenue:'Выруч�
  * Появился новый тип вещи — добавить строку в PROD_TYPES. Пока её нет, под полем поиска видна
  * подсказка, у каких товаров тип не определён (по названию и артикулу они находятся всё равно). */
 const PROD_TYPES = [
-  // t — тип, syn — по каким словам его ищут, re — признак в названии или артикуле (в нижнем регистре)
-  {t:'футболка', syn:'футболка майка t-shirt tshirt shirt tee', re:/футболк|t-?shirt/},
-  {t:'лонгслив', syn:'лонгслив лонг longsleeve long sleeve',     re:/лонгслив|long ?sleeve|\blong\b|\b[a-z]{1,2}long\b/},
-  {t:'свитер',   syn:'свитер кофта sweater',                    re:/свитер|sweater/},
-  {t:'худи',     syn:'худи толстовка hoodie',                   re:/худи|толстовк|hoodie/},
-  {t:'джерси',   syn:'джерси jersey',                           re:/джерси|jersey/},
+  // t — тип, cat — категория в фильтре «Категория», grp — группа категорий (CAT_GROUPS),
+  // syn — по каким словам его ищут, re — признак в названии или артикуле (в нижнем регистре)
+  {t:'футболка', cat:'Футболки', grp:'Верх',           syn:'футболка майка t-shirt tshirt shirt tee', re:/футболк|t-?shirt/},
+  {t:'лонгслив', cat:'Лонгсливы', grp:'Верх',          syn:'лонгслив лонг longsleeve long sleeve',     re:/лонгслив|long ?sleeve|\blong\b|\b[a-z]{1,2}long\b/},
+  {t:'свитер',   cat:'Свитера', grp:'Верх',            syn:'свитер кофта sweater',                    re:/свитер|sweater/},
+  {t:'худи',     cat:'Худи', grp:'Верх',               syn:'худи толстовка hoodie',                   re:/худи|толстовк|hoodie/},
+  {t:'джерси',   cat:'Джерси', grp:'Верх',             syn:'джерси jersey',                           re:/джерси|jersey/},
   // black straight pants — джинсы, хотя в названии pants (Степан, 23.11.2026); строка стоит выше штанов
-  {t:'джинсы',   syn:'джинсы jeans',                            re:/джинс|jeans|black straight pants/},
-  {t:'штаны',    syn:'штаны брюки pants trousers',              re:/штан|брюк|pants|trous/},
-  {t:'шорты',    syn:'шорты shorts',                            re:/шорт|shorts/},
-  {t:'бомбер',   syn:'бомбер bomber куртка jacket',             re:/бомбер|bomber/},   // находится и по «куртка»
-  {t:'куртка',   syn:'куртка jacket',                           re:/куртк|jacket/},
-  {t:'шарф',     syn:'шарф scarf',                              re:/шарф|scarf/},
+  {t:'джинсы',   cat:'Джинсы', grp:'Низ',              syn:'джинсы jeans',                            re:/джинс|jeans|black straight pants/},
+  {t:'штаны',    cat:'Штаны', grp:'Низ',               syn:'штаны брюки pants trousers',              re:/штан|брюк|pants|trous/},
+  {t:'шорты',    cat:'Шорты', grp:'Низ',               syn:'шорты shorts',                            re:/шорт|shorts/},
+  {t:'бомбер',   cat:'Бомберы', grp:'Верхняя одежда',  syn:'бомбер bomber куртка jacket',             re:/бомбер|bomber/},   // находится и по «куртка»
+  {t:'куртка',   cat:'Куртки', grp:'Верхняя одежда',   syn:'куртка jacket',                           re:/куртк|jacket/},
+  {t:'шарф',     cat:'Шарфы', grp:'Аксессуары',        syn:'шарф scarf',                              re:/шарф|scarf/},
   // gun archive bag — артикул у неё бессмысленный (GFg2FhMzO4BRJlZ41n8u), тип только по названию (27.11.2026)
-  {t:'сумка',    syn:'сумка сумки bag bags',                    re:/сумк|\bbags?\b/},
-  {t:'часы',     syn:'часы watch',                              re:/часы|watch/},
+  {t:'сумка',    cat:'Сумки', grp:'Аксессуары',        syn:'сумка сумки bag bags',                    re:/сумк|\bbags?\b/},
+  {t:'часы',     cat:'Часы', grp:'Аксессуары',         syn:'часы watch',                              re:/часы|watch/},
 ];
+/* ---------- категории для фильтра «Категория» (сборка 14.13, 02.12.2026) ----------
+ * Раньше в фильтре был раздел сайта, на котором нажали «Оформить заказ» (catalog, fail-page,
+ * delivery, главная… и даже телефоны из кривых строк архива). Корзина висит на всех страницах,
+ * поэтому о том, ЧТО купили, раздел не говорил ничего: почти половина заказов шла как «главная»,
+ * «catalog», «tproduct», «fail-page» и другие служебные страницы.
+ * Теперь категория — тип вещи из PROD_TYPES. Новый тип — новая строка там же, с cat и grp. */
+const CAT_GROUPS = ['Верх', 'Низ', 'Верхняя одежда', 'Аксессуары'];
+const CAT_OTHER = 'Другое';          // тип вещи не определился — пора дописать строку в PROD_TYPES
+function setCats(){
+  const order = [...new Set(CAT_GROUPS.flatMap(g => PROD_TYPES.filter(t => t.grp === g).map(t => t.cat))), CAT_OTHER];
+  RAW.forEach(r => {
+    r.items.forEach(it => { const x = PROD_IDX.get(it.ckey); it.cat = (x && x.type && x.type.cat) || CAT_OTHER; });
+    r.cats = order.filter(c => r.items.some(it => it.cat === c));
+  });
+}
 // цвет: в названиях он по-русски, в артикулах и английских названиях — по-английски.
 // Сводим, чтобы «серый свитер» находил SWEATER GRAY, а «black» — «Лонгслив КРИК черный».
 const PROD_COLORS = [
@@ -1895,11 +1939,12 @@ function exportCsv(){
     'Способ оплаты','Эквайринг','Эквайринг по факту','Логистика за наш счёт','Обратная доставка','Прибыль','Маржинальность %','Скидка','Штук',
     'Служба доставки','Стоимость доставки','Категория','utm_source','Промокод','Размеры','Товары'];
   const esc = v => '"' + String(v).replace(/"/g,'""') + '"';
+  const m2 = v => Math.round(v * 100) / 100;     // при выбранной категории суммы — доля заказа, с копейками
   const csv = '﻿' + [head.map(esc).join(';')].concat(rows.map(r => [
-    r.date, r.hour, r.id, r.email, r.status, r.returned ? 'да' : '', r.goods, cogsOf(r),
-    r.payMethod, Math.round(acqOf(r)), r.acqFact !== null ? 'да' : 'оценка', r.ourLog, retShipOf(r), Math.round(profitOf(r)),
+    r.date, r.hour, r.id, r.email, r.status, r.returned ? 'да' : '', m2(r.goods), m2(cogsOf(r)),
+    r.payMethod, Math.round(acqOf(r)), r.acqFact !== null ? 'да' : 'оценка', m2(r.ourLog), m2(retShipOf(r)), Math.round(profitOf(r)),
     r.goods ? (profitOf(r)/r.goods*100).toFixed(1) : '',
-    r.discount, r.units, r.delivery, r.delivPrice, r.cat, r.utm, r.promo,
+    m2(r.discount), r.units, r.delivery, m2(r.delivPrice), r.cats.join(', '), r.utm, r.promo,
     r.items.map(i => i.size).join(' | '), r.items.map(i => `${i.name} x${i.qty}`).join(' | ')
   ].map(esc).join(';'))).join('\n');
   const a = document.createElement('a');
