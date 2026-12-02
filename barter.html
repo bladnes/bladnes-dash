@@ -375,7 +375,7 @@ table.t tr.clk{cursor:pointer}table.t tr.clk:hover td{background:#1b2430}
 <script>
 'use strict';
 /* =====================================================================
-   Бартер bladnes — рабочий интерфейс (сборка 20, 30.11.2026: проверка без Степана; сборка 19, 26.11.2026: возвраты из CloudPayments; сборка 18, 26.11.2026: новые правила расчёта и бонус; сборка 17, 19.11.2026: окно учёта заказов по промокоду; сборка 16, 11.11.2026: мягкий режим проверки кабинета СДЭК; сборка 15, 11.11.2026: кожаная куртка с сайта, себестоимость 3 335,64; сборка 14, 10.11.2026: промокод из подписи, дубль публикации понятнее, площадка по ссылке; сборка 13, 10.11.2026: все посылки — из кабинета СДЭК бартера, разбор и проверка Степана).
+   Бартер bladnes — рабочий интерфейс (сборка 21, 02.12.2026: смена промокода, код = один бартер; сборка 20, 30.11.2026: проверка без Степана; сборка 19, 26.11.2026: возвраты из CloudPayments; сборка 18, 26.11.2026: новые правила расчёта и бонус; сборка 17, 19.11.2026: окно учёта заказов по промокоду; сборка 16, 11.11.2026: мягкий режим проверки кабинета СДЭК; сборка 15, 11.11.2026: кожаная куртка с сайта, себестоимость 3 335,64; сборка 14, 10.11.2026: промокод из подписи, дубль публикации понятнее, площадка по ссылке; сборка 13, 10.11.2026: все посылки — из кабинета СДЭК бартера, разбор и проверка Степана).
    Читает и пишет через скрипт «Bladnes — бартер (база и API)» на stepan.wb.
    Вход по PIN (свойства скрипта PIN_MATVEY / PIN_STEPAN), телефон запоминает PIN.
    Действия уходят в очередь: сеть пропала — отправятся, когда появится.
@@ -540,7 +540,7 @@ function fromServer(d){
     bl: d.bl.map(b => Object.assign({}, b, {raw: b.note || '', fol: b.fol || 0})),
     sh: d.sh.map(s => Object.assign({}, s, {items: items[s.id] || [], promised: s.promised || [], ship: s.ship || 0, cogs: s.cogs || 0, extra: s.extra || 0})),
     po: d.po, ms: d.ms, found: d.found || [], log: d.log || [], cfg: d.cfg || {},
-    links: Object.fromEntries((d.links || []).map(l => [l.code, {b: l.b || null, st: l.st === 'no' ? 'no' : 'ok', how: l.how}])),
+    links: Object.fromEntries((d.links || []).map(l => [l.code, {b: l.b || null, st: l.st === 'no' ? 'no' : 'ok', how: l.how, from: l.from || '', to: l.to || '', off: l.off || ''}])),
     bn: d.bn || [], cd: d.cd || [], chk: Object.fromEntries((d.chk || []).map(c => [c.obj, c])), cdekSince: d.cdekSince || '2026-10-26',
     done: Object.fromEntries((d.done || []).map(x => [x, 1]))
   };
@@ -691,6 +691,30 @@ function derive(){
   const promoOk = (c, bid) => { const k = 'promo:' + c + ':' + bid; return chkRes(k) === 'верно' || (chkRes(k) !== 'вопрос' && codeOk(c, m.b[bid], TX[bid])); };
   const acts = {}; S.sh.forEach(s => { if (s.refused || !s.b) return; const a = acts[s.b] = acts[s.b] || [];
     if (s._sent) a.push(s._sent); s._posts.forEach(p => { if (p.d) a.push(p.d); }); });
+
+  // v23: промокод = один бартер. Периоды кодов: текущий — с «промокод_с» блогера, прежние — «с»/«до» в «Промокодах»
+  const CPER = {}; S.bl.forEach(b => { if (b.promo) CPER[b.promo] = {from: b.promoFrom || '', to: ''}; });
+  Object.keys(S.links).forEach(c => { const l = S.links[c]; if (!CPER[c] && (l.from || l.to)) CPER[c] = {from: l.from || '', to: l.to || ''}; });
+  const codeShipsM = {};
+  const shipsOfCode = (c, bid) => { const k = c + '|' + bid; if (codeShipsM[k]) return codeShipsM[k];
+    const per = CPER[c] || {from: '', to: ''}, out = []; let posted = null;
+    (shipsOf[bid] || []).filter(s => !s.refused && s._sent).sort((a, b) => a._sent < b._sent ? -1 : 1).forEach(s => {
+      if (per.from && s._sent < per.from) return; if (per.to && s._sent >= per.to) return;
+      if (s._sent >= RULES && posted && s._sent > posted) return;   // после публикации — новый бартер, не этот код
+      out.push(s); if (s._firstPost && (!posted || s._firstPost < posted)) posted = s._firstPost; });
+    return codeShipsM[k] = out; };
+  const codeActs = (c, bid) => { const a = []; shipsOfCode(c, bid).forEach(s => { a.push(s._sent); s._posts.forEach(p => { if (p.d) a.push(p.d); }); }); return a.sort(); };
+  const codesOfB = b => [...new Set([b.promo].concat(Object.keys(L).filter(c => L[c].b === b.id && L[c].st !== 'no')).filter(Boolean))];
+  S.sh.forEach(s => { s._code = null; s._needCode = false; });
+  S.bl.forEach(b => { const cs = codesOfB(b); if (!cs.length) return;
+    cs.forEach(c => shipsOfCode(c, b.id).forEach(s => { if (!s._code || c === b.promo) s._code = c; }));
+    (shipsOf[b.id] || []).forEach(s => { if (!s.refused && s._sent && s._sent >= RULES && !s._code) s._needCode = true; }); });
+  m.shipsOfCode = shipsOfCode; m.codeActs = codeActs;
+  // прежние коды блогера (сменены кнопкой «Сменить промокод»): до какого дня живут, выключены ли в Тильде
+  m.oldCodes = {}; Object.keys(S.links).forEach(c => { const l = S.links[c]; if (!l.b || !l.to || l.st === 'no') return;
+    const a = codeActs(c, l.b), till = WIN > 0 ? addDays(a.length ? a[a.length - 1] : l.to, WIN) : null;
+    (m.oldCodes[l.b] = m.oldCodes[l.b] || []).push({c, from: l.from || '', to: l.to, till, off: l.off || ''}); });
+
   m.orders = ORD.map(o => {
     const r = Object.assign({}, o, {d:o.dt.slice(0,10), rev:o.goods - o.disc});
     r.margin = r.rev - o.cogs - o.paid * ACQ;
@@ -703,10 +727,12 @@ function derive(){
     if (!r._b && us && us.b && !us.refused){ r._b = us.b; r._utm = true; }
     if (r._b){
       let pick = us && us.b === r._b && !us.refused ? us : null;
-      if (!pick) (shipsOf[r._b] || []).filter(s => !s.refused && s._sent).sort((a, b) => a._sent < b._sent ? -1 : 1)
+      const byCode = !pick && r.d >= RULES && !!r.promo;   // сборка 21: заказ по коду — к отправкам своего кода, окно от них же
+      if (byCode) shipsOfCode(r.promo, r._b).forEach(s => { if (s._sent <= r.d) pick = s; });
+      else if (!pick) (shipsOf[r._b] || []).filter(s => !s.refused && s._sent).sort((a, b) => a._sent < b._sent ? -1 : 1)
         .forEach(s => { if (s._sent <= r.d) pick = s; });
       if (pick && WIN > 0 && pick !== us && r.d >= RULES){
-        const last = (acts[r._b] || []).filter(x => x <= r.d).sort().pop();
+        const last = (byCode ? codeActs(r.promo, r._b) : (acts[r._b] || [])).filter(x => x <= r.d).sort().pop();
         if (last && addDays(last, WIN) < r.d){ r._late = last; r._s = pick.id; }
       }
       if (r._late){}
@@ -726,7 +752,8 @@ function derive(){
     b._orders = m.orders.filter(o => o._b === b.id && !o._pre && !o._late);
     b._pre = m.orders.filter(o => o._b === b.id && o._pre);
     b._late = m.orders.filter(o => o._b === b.id && o._late);
-    const ac = (acts[b.id] || []).slice().sort(); b._act = ac.length ? ac[ac.length - 1] : null;      // последняя отправка или публикация
+    const ac = b.promo ? codeActs(b.promo, b.id) : (acts[b.id] || []).slice().sort(); b._act = ac.length ? ac[ac.length - 1] : null;   // последняя отправка или публикация своего кода (сборка 21)
+    b._old = m.oldCodes[b.id] || []; b._needCode = ss.filter(s => s._needCode);
     b._codeTill = b._act && WIN > 0 ? addDays(b._act, WIN) : null;                                        // до этого дня код «живой»
     b._rev = sum(b._orders, o => o.rev); b._margin = sum(b._orders, o => o.margin); b._res = b._margin - b._cost;
     b._codes = Object.entries(L).filter(([c, l]) => l.b === b.id && l.st !== 'no').map(([c, l]) => ({c, st:l.st}));
@@ -922,12 +949,17 @@ function tasks(){
   const codesOf = b => [...new Set([b.promo].concat((b._codes || []).map(c => c.c)).filter(Boolean))].join(', ');
   const cOff = S.bl.filter(b => b.promo && b.promoOk && !b.promoOff && b._codeTill && TODAY > b._codeTill).sort((a, b) => a._codeTill < b._codeTill ? -1 : 1);
   if (cOff.length) T.push({id:'coff', g:'Промокоды', cls:'amb', ic:'tag', tt:`${cOff.length} ${plural(cOff.length,'промокод','промокода','промокодов')} пора выключить в Тильде`,
-    tx:`Код действует ${M.win} дней после последней отправки или публикации блогера. Дальше его находят через поиск Google, а не у блогера: такие заказы в итоги и в бонус не идут, а скидку магазин всё равно отдаёт. Выключите код в Тильде и нажмите «Выключил». Выйдет новая публикация или уйдёт новая посылка — включите снова.`,
+    tx:`Код действует ${M.win} дней после последней отправки или публикации блогера. Дальше его находят через поиск Google, а не у блогера: такие заказы в итоги и в бонус не идут, а скидку магазин всё равно отдаёт. Выключите код в Тильде и нажмите «Выключил». Новый бартер с этим блогером — только с новым кодом: «Сменить промокод» в карточке.`,
     list: cOff.map(b => ({h:`<b>${esc(codesOf(b))}</b> · ${esc(b.h)}<div class="s">последняя отправка или публикация ${dRu(b._act)} · срок вышел ${dRu(b._codeTill)}</div>`, a:[['Выключил', 'promoOff', b.id, 'pri'], ['Карточка', 'openBlogger', b.id]]}))});
-  const cOn = S.bl.filter(b => b.promo && b.promoOff && b._codeTill && TODAY <= b._codeTill);
-  if (cOn.length) T.push({id:'con', g:'Промокоды', cls:'red', ic:'tag', tt:`${cOn.length} ${plural(cOn.length,'промокод','промокода','промокодов')} нужно снова включить в Тильде`,
-    tx:'У блогера новая отправка или публикация, а код выключен — покупатели получат ошибку. Включите код в Тильде и нажмите «Включил».',
-    list: cOn.map(b => ({h:`<b>${esc(codesOf(b))}</b> · ${esc(b.h)}<div class="s">выключен ${dRu(b.promoOff)} · новая активность ${dRu(b._act)} · действует до ${dRu(b._codeTill)}</div>`, a:[['Включил', 'promoOn', b.id, 'pri'], ['Карточка', 'openBlogger', b.id]]}))});
+  // сборка 21: новый бартер после публикации — нужен новый код; прежние коды — удалить в Тильде, когда срок вышел
+  const nC = S.bl.filter(b => !b.stop && b._needCode && b._needCode.length);
+  if (nC.length) T.push({id:'ncode', g:'Промокоды', cls:'red', ic:'tag', tt:`${nC.length} ${plural(nC.length,'блогеру','блогерам','блогерам')} нужен новый промокод`,
+    tx:`Посылка ушла после публикации — это новый бартер. Старый код на него не переносится: код живёт один бартер и не больше ${M.win} дней, потом утекает в поиск Google. Заказы по старому коду новая посылка не продлит. Нажмите «Сменить промокод», придумайте новый код и создайте его в Тильде.`,
+    list: nC.map(b => ({h:`<b>${esc(b.h)}</b> · сейчас ${esc(codesOf(b) || 'кода нет')}<div class="s">новая отправка ${b._needCode.map(s => s.id + ' от ' + dRu(s._sent)).join(', ')}</div>`, a:[['Сменить промокод', 'promoChange', b.id, 'pri'], ['Карточка', 'openBlogger', b.id]]}))});
+  const oOff = []; S.bl.forEach(b => (b._old || []).forEach(x => { if (!x.off && x.till && TODAY > x.till) oOff.push({b, x}); }));
+  if (oOff.length) T.push({id:'cooff', g:'Промокоды', cls:'amb', ic:'tag', tt:`${oOff.length} ${plural(oOff.length,'прежний промокод','прежних промокода','прежних промокодов')} удалить в Тильде`,
+    tx:'Блогеру уже выдан новый код, а у старого вышел срок. Удалите или выключите старый код в Тильде и нажмите «Выключил».',
+    list: oOff.map(({b, x}) => ({h:`<b>${esc(x.c)}</b> · ${esc(b.h)}<div class="s">сменён на ${esc(b.promo || '—')} · срок вышел ${dRu(x.till)}</div>`, a:[['Выключил', 'promoOffOld', b.id + '|' + x.c, 'pri'], ['Карточка', 'openBlogger', b.id]]}))});
   // 1. просрочки
   const od = S.sh.filter(s => s._st === 'overdue').sort((a, b) => a._deadline < b._deadline ? -1 : 1);
   if (od.length) add({id:'od', g:'Просрочено', cls:'red', ic:'alert', tt:`${od.length} ${plural(od.length,'посылка','посылки','посылок')} без публикации после дедлайна`,
@@ -1507,22 +1539,62 @@ function openBlogger(id){
   const b = M.b[id]; if (!b) return;
   const ships = b._all.slice().sort((x, y) => (y._sent || '') < (x._sent || '') ? -1 : 1).map(shipItem).join('');
   const ord = b._orders.concat(b._pre, b._late).sort((x, y) => x.d < y.d ? 1 : -1).map(o => `<tr><td>${dRu(o.d)} · ${esc(o.items)}${o._pre ? ' <span class="tag">до отправки</span>' : o._late ? ' <span class="tag">вне окна</span>' : o._ref ? ` <span class="tag">${o._refK < 1 ? 'частичный возврат' : 'возврат'} ${money(o._ref)}</span>` : o._unv ? ` <span class="tag">не подтверждено: ${o._unvWhy === 'код' ? 'код' : 'отправка'}</span>` : ''}</td><td class="num">${money(o.rev)}</td></tr>`).join('');
-  const codes = b._codes.length ? b._codes.map(c => `<b>${esc(c.c)}</b>${c.st === 'pending' ? ' <span class="tag">ждёт подтверждения</span>' : c.st === 'auto' ? ' <span class="tag">найден в заказах</span>' : ''}`).join(', ') : '<span class="warn">нет</span>';
+  const codes = b._codes.filter(c => !b._old.some(x => x.c === c.c)).length ? b._codes.filter(c => !b._old.some(x => x.c === c.c)).map(c => `<b>${esc(c.c)}</b>${c.st === 'pending' ? ' <span class="tag">ждёт подтверждения</span>' : c.st === 'auto' ? ' <span class="tag">найден в заказах</span>' : ''}`).join(', ') : '<span class="warn">нет</span>';
   sheet({title:esc(b.h), sub:`${plb(b.pl)} ${esc(b.pl || '')} · ${fmt(b.fol)} подписчиков · ${b.id}${b.stop ? ' · <span class="bad">стоп-лист</span>' : ''}`, wide:true, body:`
     <div class="kv"><div><div class="l">Отправок</div><div class="v">${b._ships.length}</div></div><div><div class="l">Публикаций</div><div class="v">${b._posts.length}</div></div>
       <div><div class="l">Просмотров</div><div class="v">${b._views ? fmt(b._views) : '—'}</div></div><div><div class="l">Затраты</div><div class="v sm">${money(b._cost)}</div></div>
       <div><div class="l">Выручка</div><div class="v sm">${money(b._rev)}</div></div><div><div class="l">Результат</div><div class="v sm ${b._res >= 0 ? 'ok' : 'bad'}">${money(b._res)}</div></div></div>
     <div class="box" style="margin-top:12px"><div class="d" style="margin:0">Промокод: ${codes}${b.promo && !b.promoOk ? ' — <span class="warn">не создан в Тильде</span>' : ''}${b.promo && b._codeTill ? (b.promoOff ? (TODAY <= b._codeTill ? ` · <span class="bad">выключен в Тильде ${dRu(b.promoOff)}, а должен работать до ${dRu(b._codeTill)}</span>` : ` · выключен в Тильде ${dRu(b.promoOff)}`) : TODAY > b._codeTill ? ` · <span class="warn">срок вышел ${dRu(b._codeTill)} — выключите в Тильде</span>` : ` · действует до ${dRu(b._codeTill)}`) : ''}<br>
+      ${b._old.length ? 'Прежние коды: ' + b._old.map(x => `${esc(x.c)} (до ${dRu(x.till || x.to)}${x.off ? ', выключен' : TODAY > (x.till || x.to) ? ', <span class="warn">удалите в Тильде</span>' : ''})`).join(', ') + '<br>' : ''}
+      ${b._needCode.length ? `<span class="bad">Новая отправка ${b._needCode.map(s => s.id).join(', ')} после публикации — нужен новый промокод</span><br>` : ''}
       Профиль: ${b.url ? `<a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.url.replace(/^https?:\/\/(www\.)?/, ''))}</a>` : '—'}<br>
       Оценка: ${grc(b._gr)} ${GR[b._gr]}${b.src ? ' · нашли: ' + esc(b.src) : ''}${b.first ? ' · первый контакт ' + dLong(b.first) : ''}</div></div>
-    ${b._late.length ? `<div class="box warn" style="margin-top:10px"><div class="t">${icon('alert')} ${b._late.length} ${plural(b._late.length,'заказ','заказа','заказов')} позже ${M.win} дней после последней отправки или публикации</div><div class="d">На ${money(sum(b._late, o => o.rev))}. Код, скорее всего, находят в поиске, а не у блогера — в итоги не входят. Вышла новая публикация — внесите её, и заказы после неё снова пойдут в зачёт.</div></div>` : ''}
+    ${b._late.length ? `<div class="box warn" style="margin-top:10px"><div class="t">${icon('alert')} ${b._late.length} ${plural(b._late.length,'заказ','заказа','заказов')} позже ${M.win} дней после последней отправки или публикации</div><div class="d">На ${money(sum(b._late, o => o.rev))}. Код, скорее всего, находят в поиске, а не у блогера — в итоги не входят. Вышла публикация по этому же бартеру — внесите её. Новый бартер старый код не продлевает: нужен новый код.</div></div>` : ''}
     ${b._pre.length ? `<div class="box warn" style="margin-top:10px"><div class="t">${icon('alert')} ${b._pre.length} ${plural(b._pre.length,'заказ пришёл','заказа пришли','заказов пришли')} до первой отправки в базе</div><div class="d">На ${money(sum(b._pre, o => o.rev))}. Похоже, сотрудничество было раньше, чем появилась таблица. Чтобы учесть — добавьте прошлую отправку с её датой. Пока в итоги не входят.</div></div>` : ''}
     <div class="row" style="margin-top:12px">${!b.stop ? `<button class="btn sm pri" data-a="newShipFor" data-v="${b.id}">${icon('plus')}Новая отправка</button>` : ''}
       ${b.url ? `<a class="btn sm" href="${esc(b.url)}" target="_blank" rel="noopener">${icon('ext')}Открыть профиль</a>` : ''}
       <button class="btn sm" data-a="editUrl" data-v="${b.id}">${icon('paste')}Изменить ссылку</button>
+      <button class="btn sm${b._needCode.length ? ' pri' : ''}" data-a="promoChange" data-v="${b.id}">${icon('tag')}Сменить промокод</button>
       <button class="btn sm ${b.stop ? '' : 'danger'}" data-a="toggleStop" data-v="${b.id}">${b.stop ? 'Снять стоп' : 'В стоп-лист'}</button></div>
     <div class="lab" style="margin-top:16px">Отправки</div><div class="list">${ships || '<div class="dim">Пока нет</div>'}</div>
     ${ord ? `<div class="lab" style="margin-top:16px">Заказы по промокоду</div><div class="tw"><table class="t"><tbody>${ord}</tbody></table></div>` : ''}`});
+}
+/* ---------- форма: сменить промокод (сборка 21) ---------- */
+function promoForm(id){
+  const b = M.b[id]; if (!b) return;
+  const old = b.promo || '', mm = TODAY.slice(5, 7);
+  const cur = [...new Set([old].concat((b._codes || []).map(c => c.c)).filter(Boolean))].join(', ');
+  const open = b._ships.filter(s => s._needCode).concat(b._ships.filter(s => !s._posts.length && s._code === old && s._sent && s._sent >= M.rules && (!b.promoFrom || s._sent >= b.promoFrom)));
+  const from = open.length ? open.map(s => s._sent).sort()[0] : TODAY;
+  const used = c => S.bl.some(x => String(x.promo || '').toUpperCase() === c) || !!S.links[c] || (M.links[c] && M.links[c].b) || M.orders.some(o => String(o.promo || '').toUpperCase() === c)
+    || S.bl.some(x => x.id !== b.id && core(x.h) === c.toLowerCase());
+  let sug = (suggestCode(b.h).slice(0, 12) + mm); for (let i = 0; used(sug) && i < 20; i++) sug = suggestCode(b.h).slice(0, 12) + mm + 'ABCDEFGHJKLMNPQRSTUV'[i];
+  const st = {code:'', oldOff:!!b.promoOff};
+  const sh = sheet({title:`Новый промокод · ${esc(b.h)}`, sub:'Код живёт один бартер', body:'', foot:`<button class="btn pri" id="svP" disabled>Сохранить код</button>`});
+  const why = c => !c ? '' : !/^[A-Z0-9]+$/.test(c) ? 'Только латиница и цифры, без пробелов.' : c.length < 4 ? 'Не короче 4 знаков.' : c.length > 20 ? 'Не длиннее 20 знаков.'
+    : /BLADNES/.test(c) ? 'Это похоже на промокод магазина.' : c === old ? 'Это и есть текущий код.' : S.links[c] && S.links[c].b === b.id ? 'Это прежний код блогера — на новый бартер нужен новый.'
+    : used(c) ? 'Этот код уже занят или по нему были заказы — придумайте другой.' : '';
+  const draw = () => {
+    const c = st.code, w = why(c);
+    sh.b.innerHTML = `
+      <div class="box${b._needCode.length ? ' bad' : ''}"><div class="d" style="margin:0">${cur ? `Сейчас: <b>${esc(cur)}</b>. ` : ''}${b._needCode.length ? `Отправка ${b._needCode.map(s => s.id).join(', ')} ушла после публикации — это новый бартер, старый код на него не переносится.` : 'Старый код на новый бартер не переносится: код живёт один бартер и не больше ' + M.win + ' дней, потом утекает в поиск.'}
+        ${old ? `Заказы по ${esc(old)} в пределах его срока останутся у блогера.` : ''}</div></div>
+      <div class="fld" style="margin-top:12px"><label>Новый промокод</label><input class="in" id="pc" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="${esc(sug)}" value="${esc(c)}">
+        <div class="hint">${w ? `<span class="warn">${w}</span>` : c ? 'Код свободен. Сервер ещё раз проверит его по всем заказам.' : `Например, <b>${esc(sug)}</b> — <a href="#" id="pcS">взять</a>. Латиница и цифры.`}</div></div>
+      ${old && !b.promoOff ? `<label class="chk" style="display:flex;gap:10px;align-items:center;margin:4px 0 12px"><input type="checkbox" id="pcO" ${st.oldOff ? 'checked' : ''}> <span>Старый код ${esc(old)} уже удалён или выключен в Тильде</span></label>` : ''}
+      <div class="hint">Новая отправка, которой нужен этот код: ${from < TODAY ? dRu(from) : 'следующая'}. После сохранения создайте код в Тильде (скидка 5 %) и нажмите «Создан в Тильде». Смена кода попадёт в журнал.</div>`;
+    $('#svP', sh.f).disabled = !(c && !w);
+    const i = $('#pc', sh.b); i.addEventListener('input', () => { st.code = i.value.toUpperCase().replace(/\s/g, ''); const pos = i.selectionStart; draw(); const n = $('#pc', sh.b); n.focus(); try { n.setSelectionRange(pos, pos); } catch(e) {} });
+    const g = $('#pcS', sh.b); if (g) g.onclick = e => { e.preventDefault(); st.code = sug; draw(); };
+    const o = $('#pcO', sh.b); if (o) o.onchange = () => { st.oldOff = o.checked; };
+  };
+  draw();
+  $('#svP', sh.f).onclick = async () => {
+    const btn = $('#svP', sh.f); btn.classList.add('busy'); btn.textContent = 'Проверяю…';
+    const r = await sendWait({type:'changePromo', b:b.id, code:st.code, from, oldOff:st.oldOff});
+    if (!r.ok){ btn.classList.remove('busy'); btn.textContent = 'Сохранить код'; toast('Не сохранилось: ' + esc(r.error || '')); return; }
+    closeAll(); await loadAll(); toast(`Код ${esc(st.code)} записан. Создайте его в Тильде`);
+  };
 }
 /* ---------- форма: новый блогер ---------- */
 function bloggerForm(prefill, onDone){
@@ -1894,6 +1966,7 @@ function rHow(){
       <li><b>Сборка 18, 26.11: новые правила расчёта и бонус.</b> С 26 ноября заказ по промокоду засчитывается 30 дней после последней отправки или публикации блогера (заказы раньше этой даты посчитаны по-старому). В «Итогах» — блок «Бонус Матвея»: 30 % от результата месяца, не больше ФОТ, выплата через 45 дней после конца месяца; в этот день месяц закрывается и больше не пересчитывается; минус месяца переносится на следующий. В бонус идут заказы, у которых отправка и промокод проверены Степаном. Когда срок кода вышел — задача «выключите код в Тильде». </li>
       <li><b>Сборка 19, 26.11: возвраты из CloudPayments.</b> По заказам с 26 ноября: если покупателю вернули деньги, заказ уходит из выручки (при частичном возврате — на долю возврата), себестоимость вернувшейся вещи тоже, эквайринг остаётся расходом. Данные приходят из CloudPayments каждую ночь. Возврат после закрытия месяца уменьшает бонус текущего месяца.</li>
       <li><b>Сборка 20, 30.11: проверка без Степана.</b> Заказ идёт в бонус, если система подтвердила его сама. Промокод — если буквы кода есть в нике блогера или блогер называет код в подписи к публикации (подпись утром читает парсер). Отправка не из кабинета СДЭК бартера — если после неё у блогера вышла публикация. Что не подтвердилось — задача Матвею в группе «Бонус»; Степан ничего не проверяет, но его «Верно» и «Вопрос» по-прежнему действуют.</li>
+      <li><b>Сборка 21, 02.12: код = один бартер.</b> Посылка, ушедшая после публикации блогера, — новый бартер: старый промокод его не продлевает (срок кода считается от отправок и публикаций своего бартера), блогеру нужен новый код. В карточке — «Сменить промокод»: занятый код, прежний код блогера, код с заказами и код магазина система не примет. Старый код доживает свой срок, потом задача «удалить в Тильде».</li>
       <li><b>Сборка 17, 19.11: окно учёта заказов — 30 дней.</b> Заказ по промокоду засчитывается блогеру, только если с его последней отправки или публикации прошло не больше 30 дней. Повод — BOOM: ролик 19.09, а заказы шли до ноября, потому что код находят в Google по запросу «bladnes промокод». Заказы вне окна видны в карточке блогера и в итогах отдельной строкой; новая публикация снова открывает окно.</li>
       <li><b>Сборка 16, 11.11: мягкий режим.</b> Пока у Матвея нет входа в кабинет бартера, строгая проверка выключена (настройки → «Строгая проверка кабинета СДЭК»): трек, стоимость доставки и дата вносятся руками, как раньше. Каждая такая отправка — у Степана в «Проверке». Включить строгий режим — один переключатель.</li>
       <li><b>Сборка 13, 10.11: все посылки — из кабинета СДЭК бартера.</b> СДЭК сам сообщает о каждой посылке кабинета, она появляется в задачах «СДЭК». Матвей обязан её разобрать: отправка, о которой договорились, новая отправка блогеру или «не бартер» с пояснением. Дата отправки, дата вручения и стоимость доставки таких отправок — только из СДЭК, руками их не поменять. Трек не из кабинета не принимается; отправки не СДЭКом вносит только Степан. Степан проверяет посылки «не бартер», отправки не из кабинета и промокоды с продажами: «Верно» или «Вопрос» — вопрос уходит Матвею задачей. На странице «Отправки» — сверка кабинета по месяцам с актом СДЭК.</li>
@@ -2055,6 +2128,8 @@ const A = {
   openShip, openBlogger, openPost, track:trackForm, measure:measureForm,
   editItems:v => { closeAll(); itemsForm(v); },
   editUrl:v => { closeAll(); urlForm(v); },
+  promoChange:v => { closeAll(); promoForm(v); },
+  promoOffOld:v => { const [bid, c] = v.split('|'); send({type:'promoOff', b:bid, code:c, on:true}, () => { if (S.links[c]) S.links[c].off = TODAY; }); toast('Отмечено: старый код выключен'); },
   newShipFor:v => { closeAll(); shipForm(v); },
   addPostFor:v => { postForm(v); },
   openRef:v => { const [k, id] = v.split('|'); if (k === 's') openShip(id); else if (k === 'b') openBlogger(id); else if (k === 'p') openPost(id); },
