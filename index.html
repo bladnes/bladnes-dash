@@ -117,7 +117,7 @@ tr.ret-hi td{background:#21171a}
 <body>
 <div class="wrap">
   <h1>Bladnes — дашборд продаж</h1>
-  <div class="sub" id="meta"><span class="ver">сборка 14.13</span>
+  <div class="sub" id="meta"><span class="ver">сборка 14.14</span>
     Источник: архив заказов (заполняется вебхуком Тильды) · <span id="upd"></span></div>
 
   <div id="loading" class="msg">Загружаю данные из архива…</div>
@@ -1137,8 +1137,10 @@ function retBlock(rows){
   const SZ = ['XS','S','M','L','XL','XXL','XXXL','—'];
   const szOrd = s => SZ.indexOf(s) < 0 ? 99 : SZ.indexOf(s);
   const esc = t => String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-  const retName = g => ccName(g.key) ? esc(ccName(g.key))
-    : `<span style="opacity:.6" title="Артикула нет во вкладке CC — название с сайта">${esc(g.name)}</span>`;
+  // в блоке «Возвраты» — всё строчными (просьба Степана 02.12.2026, сборка 14.14); в других блоках как было
+  const low = t => String(t).toLocaleLowerCase('ru');
+  const retName = g => ccName(g.key) ? esc(low(ccName(g.key)))
+    : `<span style="opacity:.6" title="Артикула нет во вкладке CC — название с сайта">${esc(low(g.name))}</span>`;
   document.getElementById('tRet').innerHTML = bad.length
     ? '<thead><tr><th>Артикул</th><th>Продано</th><th>Вернули</th><th>%</th><th>Какие размеры</th><th>Стоили прибыли</th></tr></thead><tbody>'
       + bad.map(g => `<tr class="${g.rq/g.qty > avgU ? 'ret-hi' : ''}"><td>${retName(g)}</td><td>${fmt(g.qty)}</td>
