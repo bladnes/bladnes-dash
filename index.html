@@ -117,7 +117,7 @@ tr.ret-hi td{background:#21171a}
 <body>
 <div class="wrap">
   <h1>Bladnes — дашборд продаж</h1>
-  <div class="sub" id="meta"><span class="ver">сборка 14.14</span>
+  <div class="sub" id="meta"><span class="ver">сборка 14.15</span>
     Источник: архив заказов (заполняется вебхуком Тильды) · <span id="upd"></span></div>
 
   <div id="loading" class="msg">Загружаю данные из архива…</div>
@@ -207,7 +207,7 @@ tr.ret-hi td{background:#21171a}
     </div>
 
     <div class="grid">
-      <div class="card"><h3>Повторные покупки</h3><div id="repBox"></div>
+      <div class="card"><h3>Повторные покупки и LTV</h3><div id="repBox"></div>
         <div class="scroll" style="max-height:300px"><table id="tRep"></table></div>
       </div>
     </div>
@@ -1204,49 +1204,105 @@ function retBlock(rows){
         y1:{position:'right', grid:{display:false}, ticks:{color:'#f2a65a', precision:0}} } } });
 }
 
-function repeatBlock(rows){
+/* ---------- повторные покупки и LTV (сборка 14.15, 04.12.2026) ----------
+   Правила — docs/03-логика-расчётов.md, «Повторные покупки и LTV». Коротко:
+   · покупатель — почта; считаются оплаченные заказы от REP_MIN ₽ (дешевле — тестовые);
+   · покупка ≠ заказ: заказы одного человека в пределах REP_SAME_H часов — одна покупка
+     (докупил, переоформил), заказ в пределах REP_EXCH_D дней после целиком возвращённого —
+     обмен, тоже не новая покупка;
+   · деньги — выручка за товар без доставки, возвращённый заказ — 0 ₽;
+   · история покупателя всегда полная (RAW), фильтр периода её не режет. Период выбирает, КОГО
+     смотреть: доли и LTV — по тем, кто впервые купил в периоде; таблица — кто покупал в периоде;
+   · «вернулись за N дней» — только среди тех, у кого с первой покупки прошло N дней.
+   Фильтр «Категория» здесь не действует: повторность — свойство человека, а не категории. */
+const REP_MIN = 1000, REP_SAME_H = 24, REP_EXCH_D = 45;
+let CUST = null, CUST_SRC = null;
+const repH = r => Date.parse(r.date + 'T00:00:00Z') / 3600000 + (r.hour || 0);
+const repDays = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 86400000);
+function custBuild(){
+  if (CUST && CUST_SRC === RAW) return CUST;
   const m = new Map();
-  rows.forEach(r => {
-    if (!r.email) return;
-    if (!m.has(r.email)) m.set(r.email, {k:r.email, orders:0, sum:0, units:0, first:r.date, last:r.date});
-    const g = m.get(r.email);
-    g.orders++; g.sum += r.goods; g.units += r.units;
-    if (r.date < g.first) g.first = r.date;
-    if (r.date > g.last) g.last = r.date;
+  RAW.forEach(r => {
+    if (!r.email || !r.paid || r.goods < REP_MIN) return;
+    if (!m.has(r.email)) m.set(r.email, []);
+    m.get(r.email).push(r);
   });
-  const all = [...m.values()];
-  const rep = all.filter(x => x.orders > 1).sort((a,b) => b.orders - a.orders || b.sum - a.sum);
-  const repOrders = rep.reduce((s,x) => s+x.orders, 0);
-  document.getElementById('repBox').innerHTML =
-    `<div style="font-size:12px;color:var(--tx2);line-height:1.7;margin-bottom:8px">
-      Уникальных покупателей: <b style="color:var(--tx)">${fmt(all.length)}</b> ·
-      с 2+ заказами: <b style="color:var(--tx)">${fmt(rep.length)}</b>
-      (${all.length ? (rep.length/all.length*100).toFixed(1) : 0}%)<br>
-      Заказов от повторных: <b style="color:var(--tx)">${fmt(repOrders)}</b>
-      (${rows.length ? (repOrders/rows.length*100).toFixed(0) : 0}% всех заказов) ·
-      LTV повторного: <b style="color:var(--tx)">${money(rep.length ? rep.reduce((s,x)=>s+x.sum,0)/rep.length : 0)}</b>
-      <br><span style="color:var(--tx2)">Нажмите на покупателя — раскроется, что именно он покупал.</span>
-    </div>`;
+  const list = [];
+  let exch = 0, sameDay = 0;
+  m.forEach((rows, k) => {
+    rows.sort((a, b) => repH(a) - repH(b));
+    const occ = [];                    // покупки: каждая — массив заказов
+    rows.forEach(r => {
+      const last = occ.length ? occ[occ.length - 1] : null;
+      const gap = last ? repH(r) - repH(last[last.length - 1]) : Infinity;
+      if (last && gap < REP_SAME_H){ last.push(r); sameDay++; }
+      else if (last && last.every(x => x.returned) && gap <= REP_EXCH_D * 24){ last.push(r); exch++; }
+      else occ.push([r]);
+    });
+    const netOf = a => a.reduce((s, r) => s + (r.returned ? 0 : r.goods), 0);
+    list.push({k, rows, occ, n: occ.length, net: netOf(rows),
+      first: rows[0].date, last: rows[rows.length - 1].date,
+      second: occ.length > 1 ? occ[1][0].date : null,
+      netIn: d => netOf(rows.filter(r => repDays(rows[0].date, r.date) <= d)),
+      repRows: new Set(occ.slice(1).flat())});   // заказы повторных покупок (не первой)
+  });
+  CUST = {list, exch, sameDay}; CUST_SRC = RAW;
+  return CUST;
+}
 
-  // заказы каждого покупателя — для проваливания
-  const byMail = new Map();
-  rows.forEach(r => { if (!r.email) return;
-    if (!byMail.has(r.email)) byMail.set(r.email, []); byMail.get(r.email).push(r); });
+function repeatBlock(rows){
+  const C = custBuild(), [a, b] = range(), today = mskToday();
+  const pct = (x, n) => n ? (x / n * 100).toFixed(1).replace('.', ',') + '%' : '—';
+  const avg = (arr, f) => arr.length ? arr.reduce((s, x) => s + f(x), 0) / arr.length : 0;
+  const coh = C.list.filter(c => c.first >= a && c.first <= b);    // впервые купили в периоде
+  const rep = coh.filter(c => c.n > 1), one = coh.filter(c => c.n === 1);
+  const win = d => {                   // вернулись за d дней — среди тех, у кого d дней уже прошло
+    const full = coh.filter(c => repDays(c.first, today) >= d);
+    const back = full.filter(c => c.second && repDays(c.first, c.second) <= d).length;
+    return {n: full.length, back, ltv: avg(full, c => c.netIn(d))};
+  };
+  const w30 = win(30), w90 = win(90);
+  const gaps = rep.map(c => repDays(c.first, c.second)).sort((x, y) => x - y);
+  const med = gaps.length ? gaps[Math.floor(gaps.length / 2)] : null;
+  const in30 = gaps.filter(g => g <= 30).length;
+  // выручка периода: сколько дали повторные покупки (у кого бы то ни было)
+  let netP = 0, netRep = 0;
+  C.list.forEach(c => c.rows.forEach(r => {
+    if (r.date < a || r.date > b || r.returned) return;
+    netP += r.goods; if (c.repRows.has(r)) netRep += r.goods; }));
+  const W = (w, txt) => w.n >= 20 ? txt : '<span title="Мало покупателей, у которых окно уже прошло">—</span>';
+  const B = s => `<b style="color:var(--tx)">${s}</b>`;
+  const catOn = document.getElementById('cat').value;
+  document.getElementById('repBox').innerHTML =
+    `<div style="font-size:12px;color:var(--tx2);line-height:1.75;margin-bottom:8px">
+      Впервые купили в периоде: ${B(fmt(coh.length))} · вернулись: ${B(fmt(rep.length))} (${pct(rep.length, coh.length)})<br>
+      Вернулись за 30 дней: ${B(W(w30, pct(w30.back, w30.n)))} · за 90 дней: ${B(W(w90, pct(w90.back, w90.n)))}
+      <span title="Считаются только покупатели, у которых с первой покупки прошло 30 / 90 дней">ⓘ</span> ·
+      до второй покупки: ${B(med === null ? '—' : med + ' дн.')}${gaps.length ? ` (медиана; ${pct(in30, gaps.length)} — в первый месяц)` : ''}<br>
+      LTV покупателя: ${B(money(avg(coh, c => c.net)))} <span title="Выручка за товар без возвратов на одного покупателя — за всю его историю до сегодня">ⓘ</span> ·
+      за 90 дней: ${B(W(w90, money(w90.ltv)))} ·
+      у вернувшихся: ${B(rep.length ? money(avg(rep, c => c.net)) : '—')} · у разовых: ${B(one.length ? money(avg(one, c => c.net)) : '—')}<br>
+      Выручка периода от повторных покупок: ${B(money(netRep))} (${pct(netRep, netP)})<br>
+      <span style="color:var(--tx2)">Не повтор: обменов после возврата — ${fmt(C.exch)}, докупок в те же сутки — ${fmt(C.sameDay)} (за всё время).
+      Возвраты из денег вычтены.${catOn ? ' Фильтр «Категория» в этом блоке не действует.' : ''}</span><br>
+      <span style="color:var(--tx2)">Ниже — вернувшиеся покупатели, которые покупали в выбранном периоде. Нажмите — раскроется вся история.</span>
+    </div>`;
 
   const el = document.getElementById('tRep');
   const st = sortState['tRep'] || {i:1, dir:-1};
+  const dm = d => d.slice(8) + '.' + d.slice(5, 7);
   const cols = [
     {t:'Покупатель', v:r=>r.k, f:r=>r.k},
-    {t:'Заказов', v:r=>r.orders, f:r=>fmt(r.orders)},
-    {t:'Штук', v:r=>r.units, f:r=>fmt(r.units)},
-    {t:'Сумма', v:r=>r.sum, f:r=>money(r.sum)},
-    {t:'Средний чек', v:r=>r.orders?r.sum/r.orders:0, f:r=>money(r.orders?r.sum/r.orders:0)},
-    {t:'Первый', v:r=>r.first, f:r=>r.first.slice(5).split('-').reverse().join('.')},
-    {t:'Последний', v:r=>r.last, f:r=>r.last.slice(5).split('-').reverse().join('.')},
+    {t:'Покупок', v:r=>r.n, f:r=>fmt(r.n)},
+    {t:'Заказов', v:r=>r.rows.length, f:r=>fmt(r.rows.length)},
+    {t:'Выручка', v:r=>r.net, f:r=>money(r.net)},
+    {t:'На покупку', v:r=>r.net/r.n, f:r=>money(r.net/r.n)},
+    {t:'Первая', v:r=>r.first, f:r=>dm(r.first)},
+    {t:'Последняя', v:r=>r.last, f:r=>dm(r.last)},
   ];
-  const data = rep.slice().sort((a,b) => {
-    const x = cols[st.i].v(a), y = cols[st.i].v(b);
-    return (x > y ? 1 : x < y ? -1 : 0) * st.dir;
+  const data = C.list.filter(c => c.n > 1 && c.rows.some(r => r.date >= a && r.date <= b)).sort((x,y) => {
+    const p = cols[st.i].v(x), q = cols[st.i].v(y);
+    return (p > q ? 1 : p < q ? -1 : 0) * st.dir || y.net - x.net;
   });
   let html = '<thead><tr>' + cols.map((c,i) =>
     `<th data-i="${i}">${c.t}${st.i===i ? (st.dir>0?' ▲':' ▼') : ''}</th>`).join('') + '</tr></thead><tbody>';
@@ -1256,7 +1312,7 @@ function repeatBlock(rows){
       + cols.map((c,i) => i === 0
           ? `<td><span class="caret">${open?'▾':'▸'}</span>${c.f(r)}</td>`
           : `<td>${c.f(r)}</td>`).join('') + '</tr>';
-    if (open) html += `<tr class="detrow"><td colspan="${cols.length}">${custDetail(byMail.get(r.k) || [])}</td></tr>`;
+    if (open) html += `<tr class="detrow"><td colspan="${cols.length}">${custDetail(r.rows)}</td></tr>`;
   });
   html += '</tbody>';
   el.innerHTML = html;
