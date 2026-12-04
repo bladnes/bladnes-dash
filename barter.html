@@ -375,7 +375,7 @@ table.t tr.clk{cursor:pointer}table.t tr.clk:hover td{background:#1b2430}
 <script>
 'use strict';
 /* =====================================================================
-   Бартер bladnes — рабочий интерфейс (сборка 21, 02.12.2026: смена промокода, код = один бартер; сборка 20, 30.11.2026: проверка без Степана; сборка 19, 26.11.2026: возвраты из CloudPayments; сборка 18, 26.11.2026: новые правила расчёта и бонус; сборка 17, 19.11.2026: окно учёта заказов по промокоду; сборка 16, 11.11.2026: мягкий режим проверки кабинета СДЭК; сборка 15, 11.11.2026: кожаная куртка с сайта, себестоимость 3 335,64; сборка 14, 10.11.2026: промокод из подписи, дубль публикации понятнее, площадка по ссылке; сборка 13, 10.11.2026: все посылки — из кабинета СДЭК бартера, разбор и проверка Степана).
+   Бартер bladnes — рабочий интерфейс (сборка 22, 04.12.2026: бонус только за новых покупателей; сборка 21, 02.12.2026: смена промокода, код = один бартер; сборка 20, 30.11.2026: проверка без Степана; сборка 19, 26.11.2026: возвраты из CloudPayments; сборка 18, 26.11.2026: новые правила расчёта и бонус; сборка 17, 19.11.2026: окно учёта заказов по промокоду; сборка 16, 11.11.2026: мягкий режим проверки кабинета СДЭК; сборка 15, 11.11.2026: кожаная куртка с сайта, себестоимость 3 335,64; сборка 14, 10.11.2026: промокод из подписи, дубль публикации понятнее, площадка по ссылке; сборка 13, 10.11.2026: все посылки — из кабинета СДЭК бартера, разбор и проверка Степана).
    Читает и пишет через скрипт «Bladnes — бартер (база и API)» на stepan.wb.
    Вход по PIN (свойства скрипта PIN_MATVEY / PIN_STEPAN), телефон запоминает PIN.
    Действия уходят в очередь: сеть пропала — отправятся, когда появится.
@@ -630,6 +630,7 @@ function derive(){
   const ORD0 = ORDERS.filter(o => String(o.dt || '').slice(0,10) >= START);
   // сборка 18: дата новых правил (окно, проверка Степана, перенос минуса) и возвраты
   const RULES = /^\d{4}-\d{2}-\d{2}$/.test(cfg.rulesFrom || '') ? cfg.rulesFrom : '2026-11-26'; m.rules = RULES;
+  const NEWF = /^\d{4}-\d{2}-\d{2}$/.test(cfg.newFrom || '') ? cfg.newFrom : '2026-12-01'; m.newFrom = NEWF;   // сборка 22: бонус только за новых покупателей
   const RET = {}; (Array.isArray(cfg.returns) ? cfg.returns : []).forEach(x => RET[String(x)] = 1);
   const ORD = ORD0.filter(o => !RET[String(o.id)]); m.ret = ORD0.filter(o => RET[String(o.id)]);
   const SINCE = S.cdekSince || '2026-10-26', chkOk = o => !!(S.chk[o] && S.chk[o].res === 'верно');
@@ -739,7 +740,8 @@ function derive(){
       else if (pick){ r._s = pick.id; pick._orders.push(r); pick._rev += r.rev; pick._margin += r.margin;
         // в бонус — только после «Верно» Степана по отправке не из кабинета СДЭК и по промокоду
         if (r.d >= RULES){ const ws = needChk(pick) && !shipOk(pick), wc = !r._utm && r.promo && !promoOk(r.promo, r._b);
-          if (ws || wc){ r._unv = true; r._unvWhy = wc ? 'код' : 'отправка'; } } }
+          if (ws || wc){ r._unv = true; r._unvWhy = wc ? 'код' : 'отправка'; } }
+        if (r.d >= NEWF && o.nw === false){ r._rep = true; r._prev = o.prev || ''; } }   // сборка 22: уже покупал в магазине — не в бонус
       else r._pre = true;
     }
     return r;
@@ -1538,7 +1540,7 @@ function rBloggers(){
 function openBlogger(id){
   const b = M.b[id]; if (!b) return;
   const ships = b._all.slice().sort((x, y) => (y._sent || '') < (x._sent || '') ? -1 : 1).map(shipItem).join('');
-  const ord = b._orders.concat(b._pre, b._late).sort((x, y) => x.d < y.d ? 1 : -1).map(o => `<tr><td>${dRu(o.d)} · ${esc(o.items)}${o._pre ? ' <span class="tag">до отправки</span>' : o._late ? ' <span class="tag">вне окна</span>' : o._ref ? ` <span class="tag">${o._refK < 1 ? 'частичный возврат' : 'возврат'} ${money(o._ref)}</span>` : o._unv ? ` <span class="tag">не подтверждено: ${o._unvWhy === 'код' ? 'код' : 'отправка'}</span>` : ''}</td><td class="num">${money(o.rev)}</td></tr>`).join('');
+  const ord = b._orders.concat(b._pre, b._late).sort((x, y) => x.d < y.d ? 1 : -1).map(o => `<tr><td>${dRu(o.d)} · ${esc(o.items)}${o._pre ? ' <span class="tag">до отправки</span>' : o._late ? ' <span class="tag">вне окна</span>' : o._ref ? ` <span class="tag">${o._refK < 1 ? 'частичный возврат' : 'возврат'} ${money(o._ref)}</span>` : o._unv ? ` <span class="tag">не подтверждено: ${o._unvWhy === 'код' ? 'код' : 'отправка'}</span>` : o._rep ? ` <span class="tag">повторный покупатель</span>` : ''}</td><td class="num">${money(o.rev)}</td></tr>`).join('');
   const codes = b._codes.filter(c => !b._old.some(x => x.c === c.c)).length ? b._codes.filter(c => !b._old.some(x => x.c === c.c)).map(c => `<b>${esc(c.c)}</b>${c.st === 'pending' ? ' <span class="tag">ждёт подтверждения</span>' : c.st === 'auto' ? ' <span class="tag">найден в заказах</span>' : ''}`).join(', ') : '<span class="warn">нет</span>';
   sheet({title:esc(b.h), sub:`${plb(b.pl)} ${esc(b.pl || '')} · ${fmt(b.fol)} подписчиков · ${b.id}${b.stop ? ' · <span class="bad">стоп-лист</span>' : ''}`, wide:true, body:`
     <div class="kv"><div><div class="l">Отправок</div><div class="v">${b._ships.length}</div></div><div><div class="l">Публикаций</div><div class="v">${b._posts.length}</div></div>
@@ -1752,13 +1754,13 @@ function stats(period){
   const views = sum(posts, p => p._views);
   const ords = M.orders.filter(o => o._b && !o._pre && !o._late && inP(o.d));
   const late = M.orders.filter(o => o._b && o._late && inP(o.d));
-  const unv = ords.filter(o => o._unv), refd = ords.filter(o => o._ref);
+  const unv = ords.filter(o => o._unv), refd = ords.filter(o => o._ref), repd = ords.filter(o => o._rep && !o._unv);
   const rev = sum(ords, o => o.rev), margin = sum(ords, o => o.margin), disc = sum(ords, o => o.disc);
   const posted = ss.filter(s => s._posts.length);
   const withSales = ss.filter(s => s._orders.length);
   const stuck = ss.filter(s => s._st === 'overdue');
   const days = posted.filter(s => s._days != null && s._days >= 0);
-  return {ss, direct, fot, cost, posts, views, ords, late, unv, unvMargin:sum(unv, o => o.margin), refd, refSum:sum(refd, o => o._ref), rev, margin, disc, posted, withSales, stuck, months,
+  return {ss, direct, fot, cost, posts, views, ords, late, unv, unvMargin:sum(unv, o => o.margin), rep:repd, repMargin:sum(repd, o => o.margin), refd, refSum:sum(refd, o => o._ref), rev, margin, disc, posted, withSales, stuck, months,
     res:margin - cost, resDirect:margin - direct, romi:cost ? (margin - cost) / cost : null, cpm:views ? cost / views * 1000 : null,
     media:views / 1000 * S.cfg.cpm, postRate:ss.length ? posted.length / ss.length : null, avgDays:days.length ? sum(days, s => s._days) / days.length : null,
     measured:posts.filter(p => p._measured).length};
@@ -1767,7 +1769,7 @@ function bonusRows(){
   const c = S.cfg, RATE = (c.bonusRate == null ? 30 : +c.bonusRate || 0) / 100, CAPK = (c.bonusCap == null ? 100 : +c.bonusCap || 0) / 100, PAY = c.payDays == null ? 45 : +c.payDays || 0;
   const BN = Object.fromEntries((S.bn || []).map(x => [x.m, x]));
   const firstOpen = M.months.filter(mm => !BN[mm])[0], ADJ = {};   // возврат после закрытия месяца заказа — минусом в открытый месяц
-  M.orders.forEach(o => { if (!o._ref || !o._b || o._pre || o._late || o._unv || !o.refAt) return;
+  M.orders.forEach(o => { if (!o._ref || !o._b || o._pre || o._late || o._unv || o._rep || !o.refAt) return;
     const sn = BN[o.d.slice(0,7)]; if (!sn || o.refAt < String(sn.closed).slice(0,10)) return;
     let mm = o.refAt.slice(0,7); if (BN[mm] || M.months.indexOf(mm) < 0) mm = firstOpen; if (!mm) return;
     ADJ[mm] = (ADJ[mm] || 0) + (o.margin - o._mFull); });
@@ -1775,13 +1777,13 @@ function bonusRows(){
   const rows = M.months.map(mm => {
     const due = addDays(addDays(addDays(mm + '-01', 32).slice(0,8) + '01', -1), PAY), sn = BN[mm];
     if (sn){ carry = +sn.carryOut || 0;
-      return {m:mm, closed:sn.closed, due:sn.due || due, res:+sn.res || 0, unv:+sn.unv || 0, carryIn:+sn.carryIn || 0, adj:+sn.adj || 0, base:(+sn.res || 0) - (+sn.unv || 0) + (+sn.carryIn || 0) + (+sn.adj || 0),
+      return {m:mm, closed:sn.closed, due:sn.due || due, res:+sn.res || 0, unv:+sn.unv || 0, rep:+sn.rep || 0, carryIn:+sn.carryIn || 0, adj:+sn.adj || 0, base:(+sn.res || 0) - (+sn.unv || 0) - (+sn.rep || 0) + (+sn.carryIn || 0) + (+sn.adj || 0),
         bonus:+sn.bonus || 0, carryOut:+sn.carryOut || 0, isNew:mm >= M.rules.slice(0,7), cap:fotFor(mm) * CAPK}; }
     const st = stats(mm), isNew = mm >= M.rules.slice(0,7), carryIn = isNew ? carry : 0;
-    const adj = ADJ[mm] || 0, base = st.res - st.unvMargin + carryIn + adj, cap = fotFor(mm) * CAPK;
+    const adj = ADJ[mm] || 0, base = st.res - st.unvMargin - st.repMargin + carryIn + adj, cap = fotFor(mm) * CAPK;
     const bonus = Math.round(Math.min(cap, RATE * Math.max(0, base)));
     carry = isNew ? Math.min(0, base) : 0;
-    return {m:mm, closed:'', due, res:st.res, unv:st.unvMargin, unvN:st.unv.length, carryIn, adj, base, bonus, cap, carryOut:carry, isNew};
+    return {m:mm, closed:'', due, res:st.res, unv:st.unvMargin, unvN:st.unv.length, rep:st.repMargin, repN:st.rep.length, carryIn, adj, base, bonus, cap, carryOut:carry, isNew};
   });
   return {rows, RATE, CAPK, PAY};
 }
@@ -1791,6 +1793,7 @@ function bonusHtml(){
     if (r.carryIn) notes.push('перенос минуса ' + money(r.carryIn));
     if (r.adj) notes.push('возвраты по заказам закрытых месяцев ' + money(r.adj));
     if (r.unv) notes.push('не подтверждено ' + money(r.unv) + ' маржи' + (r.unvN ? ' (' + r.unvN + ' ' + plural(r.unvN,'заказ','заказа','заказов') + ')' : '') + ' — не в бонусе');
+    if (r.rep) notes.push('повторные покупатели ' + money(r.rep) + ' маржи' + (r.repN ? ' (' + r.repN + ' ' + plural(r.repN,'заказ','заказа','заказов') + ')' : '') + ' — не в бонусе');
     if (r.bonus && r.cap && r.bonus >= Math.round(r.cap)) notes.push('потолок');
     if (r.carryOut) notes.push('минус ' + money(r.carryOut) + ' уйдёт на следующий месяц');
     return `<tr><td${notes.length ? ' style="border-bottom:0"' : ''}>${MON_N[+r.m.slice(5) - 1]}</td>
@@ -1800,7 +1803,7 @@ function bonusHtml(){
     <div class="card"><div class="tw"><table class="t"><thead><tr><th>Месяц</th><th>Результат</th><th>К выплате</th><th>Дата выплаты</th></tr></thead>
       <tbody>${B.rows.slice().reverse().map(tr).join('')}</tbody></table></div>
       <div class="dim" style="font-size:12px;margin-top:8px">Бонус — ${pct(B.RATE)} % от результата месяца (маржа с заказов − товар и доставка − ФОТ), не больше ${pct(B.CAPK)} % ФОТ. Выплата через ${B.PAY} дней после конца месяца: в этот день месяц закрывается и его цифры больше не меняются.
-        Правила с ${dLong(M.rules)}: заказ по промокоду засчитывается ${M.win} дней после последней отправки или публикации; минус месяца переносится на следующий; в бонус идут только заказы, у которых отправка и промокод проверены Степаном. Заказы до ${dLong(M.rules)} посчитаны по прежним правилам.</div></div>`;
+        Правила с ${dLong(M.rules)}: заказ по промокоду засчитывается ${M.win} дней после последней отправки или публикации; минус месяца переносится на следующий; в бонус идут только подтверждённые заказы (код назван у блогера, после отправки есть публикация). С ${dLong(M.newFrom)} в бонус идут только новые покупатели: заказ человека, который уже покупал в магазине, остаётся в итогах, но в бонус не входит. Заказы до ${dLong(M.rules)} посчитаны по прежним правилам.</div></div>`;
 }
 function rStats(){
   const P = CUR.period, st = stats(P);
@@ -1860,6 +1863,7 @@ function rStats(){
           <div class="q"><span class="m">${st.ss.some(s => s._st === 'transit' || s._st === 'delivered' || s._st === 'agreed') ? '<span class="warn">…</span>' : '✓'}</span><div>${st.ss.filter(s => ['transit','delivered','agreed'].includes(s._st)).length} отправок ещё в работе: их публикации и продажи впереди. Месяц можно считать закрытым примерно через 45 дней после его конца.</div></div>
           <div class="q"><span class="m">${st.late.length ? '<span class="warn">?</span>' : '✓'}</span><div>${M.win ? `Заказ по промокоду засчитывается, если с последней отправки или публикации блогера прошло не больше <b>${M.win} дней</b>: код живёт в поиске Google («bladnes промокод») и приносит заказы, к которым блогер уже не причастен. ${st.late.length ? `Вне окна — <b>${st.late.length} ${plural(st.late.length,'заказ','заказа','заказов')} на ${money(sum(st.late, o => o.rev))}</b> (маржа ${money(sum(st.late, o => o.margin))}), в итоги не входят: ${Object.entries(st.late.reduce((a, o) => (a[o.promo || 'ссылка'] = (a[o.promo || 'ссылка'] || 0) + 1, a), {})).sort((a, b) => b[1] - a[1]).map(([c, n]) => esc(c) + ' ' + n).join(', ')}.` : 'Заказов вне окна нет.'}` : 'Окно учёта выключено: заказы по промокоду засчитываются бессрочно после первой отправки.'} Окно действует на заказы с ${dLong(M.rules)}; более ранние посчитаны по прежним правилам. Срок меняет Степан в настройках.</div></div>
           <div class="q"><span class="m">${st.unv.length ? '<span class="warn">?</span>' : '✓'}</span><div>${st.unv.length ? `<b>${st.unv.length} ${plural(st.unv.length,'заказ не подтверждён','заказа не подтверждены','заказов не подтверждены')}</b> (маржа ${money(st.unvMargin)}): код не совпадает с ником и не назван в подписи к публикациям блогера, или отправка не из кабинета СДЭК бартера, а публикации после неё нет. В итогах они есть, в бонус не входят; у Матвея по ним задачи.` : 'Все заказы периода, которые идут в бонус, подтверждены.'}</div></div>
+          <div class="q"><span class="m">${st.rep.length ? 'i' : '✓'}</span><div>С ${dLong(M.newFrom)} бонус — только за новых покупателей. ${st.rep.length ? `За период <b>${st.rep.length} ${plural(st.rep.length,'заказ','заказа','заказов')}</b> от людей, которые уже покупали в магазине (маржа ${money(st.repMargin)}): в итогах они есть, в бонус не входят.` : 'За период таких заказов нет.'} Человек узнаётся по почте и телефону в архиве заказов; заказы в пределах суток — одна покупка, обмен после возврата — не новая.</div></div>
           <div class="q"><span class="m">${st.refd.length ? 'i' : '✓'}</span><div>Возвраты денег берутся из CloudPayments каждую ночь и учитываются по заказам с ${dLong(M.rules)}. ${st.refd.length ? `За период деньги вернули по <b>${st.refd.length} ${plural(st.refd.length,'заказу','заказам','заказам')} на ${money(st.refSum)}</b> — эта сумма из выручки уже вычтена, себестоимость вернувшихся вещей тоже, эквайринг остался расходом.` : 'За период таких возвратов нет.'} Возврат после закрытия месяца уменьшает бонус текущего месяца.${M.ret.length ? ` Вручную исключено ещё ${M.ret.length} на ${money(sum(M.ret, o => o.goods - o.disc))}.` : ''}</div></div>
           <div class="q"><span class="m">i</span><div>Продажи — заказы на сайте с персональным промокодом блогера после даты отправки. Заказы по UTM-ссылке (номер отправки в utm_term) засчитываются без срока.</div></div>
         </div>
@@ -2029,6 +2033,8 @@ function settings(){
     <div class="fld"><label>Окно учёта заказов по промокоду, дней</label><input class="in" id="c_win" inputmode="numeric" value="${c.win == null ? 30 : c.win}"><div class="hint">Заказ по промокоду идёт в итоги, если с последней отправки или публикации блогера прошло не больше стольких дней. 0 — без срока. Заказы по ссылке из отправки — всегда.</div></div>
     <div class="fld"><label>Новые правила расчёта — с какой даты</label><input type="date" class="in" id="c_rules" style="max-width:190px" value="${M.rules}">
       <div class="hint">С этой даты действуют окно учёта, подтверждение заказов для бонуса и перенос минуса месяца. Заказы раньше неё считаются по-прежнему.</div></div>
+    <div class="fld"><label>Бонус только за новых покупателей — с какой даты</label><input type="date" class="in" id="c_new" style="max-width:190px" value="${M.newFrom}">
+      <div class="hint">С этой даты заказ человека, который уже покупал в магазине (та же почта или телефон), остаётся в итогах, но в бонус не идёт. Закрытые месяцы не пересчитываются.</div></div>
     <div class="fld"><label>Возвраты мимо CloudPayments — номера заказов</label><textarea class="in" id="c_ret" rows="3" placeholder="например 1498899052, 1363349391">${esc((c.returns || []).join(', '))}</textarea>
       <div class="hint">Обычно заполнять не нужно: возвраты денег подтягиваются из CloudPayments сами. Сюда — только возврат, который прошёл мимо CloudPayments (наличными, переводом). Закрытые месяцы не пересчитываются.</div></div>
     <div class="fld"><label>Если дата получения неизвестна — дней в пути</label><input class="in" id="c_tr" inputmode="numeric" value="${c.transit}"></div>
@@ -2059,8 +2065,9 @@ function settings(){
       fotRate: +$('#c_fot', sh.b).value.replace(/[^\d]/g, '') || 0, usePending: $('#c_pend', sh.b).classList.contains('on'), cdekStrict: $('#c_strict', sh.b).classList.contains('on'), fot: Object.assign({}, c.fot),
       start: /^\d{4}-\d{2}-\d{2}$/.test($('#c_start', sh.b).value) ? $('#c_start', sh.b).value : M.start,
       rulesFrom: /^\d{4}-\d{2}-\d{2}$/.test($('#c_rules', sh.b).value) ? $('#c_rules', sh.b).value : M.rules,
+      newFrom: /^\d{4}-\d{2}-\d{2}$/.test($('#c_new', sh.b).value) ? $('#c_new', sh.b).value : M.newFrom,
       returns: [...new Set($('#c_ret', sh.b).value.match(/\d{6,14}/g) || [])]};
-    if (c.rulesFrom == null) c.rulesFrom = '2026-11-26'; if (!Array.isArray(c.returns)) c.returns = [];
+    if (c.rulesFrom == null) c.rulesFrom = '2026-11-26'; if (c.newFrom == null) c.newFrom = '2026-12-01'; if (!Array.isArray(c.returns)) c.returns = [];
     $$('[data-fot]', sh.b).forEach(i => { const s = i.value.replace(/[^\d]/g, ''); if (s !== '') nx.fot[i.dataset.fot] = +s; else delete nx.fot[i.dataset.fot]; });
     Object.keys(nx).forEach(k => { if (JSON.stringify(nx[k]) !== JSON.stringify(c[k])) send({type:'cfg', k, v:nx[k]}, () => c[k] = nx[k]); });
     sh.close(); toast('Настройки сохранены');
