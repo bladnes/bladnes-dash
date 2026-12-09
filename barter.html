@@ -375,7 +375,7 @@ table.t tr.clk{cursor:pointer}table.t tr.clk:hover td{background:#1b2430}
 <script>
 'use strict';
 /* =====================================================================
-   Бартер bladnes — рабочий интерфейс (сборка 22, 04.12.2026: бонус только за новых покупателей; сборка 21, 02.12.2026: смена промокода, код = один бартер; сборка 20, 30.11.2026: проверка без Степана; сборка 19, 26.11.2026: возвраты из CloudPayments; сборка 18, 26.11.2026: новые правила расчёта и бонус; сборка 17, 19.11.2026: окно учёта заказов по промокоду; сборка 16, 11.11.2026: мягкий режим проверки кабинета СДЭК; сборка 15, 11.11.2026: кожаная куртка с сайта, себестоимость 3 335,64; сборка 14, 10.11.2026: промокод из подписи, дубль публикации понятнее, площадка по ссылке; сборка 13, 10.11.2026: все посылки — из кабинета СДЭК бартера, разбор и проверка Степана).
+   Бартер bladnes — рабочий интерфейс (сборка 23, 08.12.2026: опечатка в коде, задача «называет промокод»; сборка 22, 04.12.2026: бонус только за новых покупателей; сборка 21, 02.12.2026: смена промокода, код = один бартер; сборка 20, 30.11.2026: проверка без Степана; сборка 19, 26.11.2026: возвраты из CloudPayments; сборка 18, 26.11.2026: новые правила расчёта и бонус; сборка 17, 19.11.2026: окно учёта заказов по промокоду; сборка 16, 11.11.2026: мягкий режим проверки кабинета СДЭК; сборка 15, 11.11.2026: кожаная куртка с сайта, себестоимость 3 335,64; сборка 14, 10.11.2026: промокод из подписи, дубль публикации понятнее, площадка по ссылке; сборка 13, 10.11.2026: все посылки — из кабинета СДЭК бартера, разбор и проверка Степана).
    Читает и пишет через скрипт «Bladnes — бартер (база и API)» на stepan.wb.
    Вход по PIN (свойства скрипта PIN_MATVEY / PIN_STEPAN), телефон запоминает PIN.
    Действия уходят в очередь: сеть пропала — отправятся, когда появится.
@@ -477,7 +477,11 @@ const codeIn = (t, c) => { c = String(c || '').toUpperCase().replace(/Ё/g, 'Е'
   return new RegExp('(^|[^A-ZА-Я0-9])' + c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '([^A-ZА-Я0-9]|$)').test(String(t || '').toUpperCase().replace(/Ё/g, 'Е')); };
 const codeOk = (c, b, texts) => { if (!c || !b) return false;
   const L = String(c).toLowerCase().replace(/\d+$/, ''); if (L.length >= 3 && core(b.h).indexOf(L) >= 0) return true;
-  return (texts || []).some(t => codeIn(t, c)); };
+  return (texts || []).some(t => codeIn(t, c)) || typoIn(texts, c); };
+// сборка 23: код от 5 знаков отличается от слова в тексте блогера одной буквой (опечатка при создании в Тильде)
+const near1 = (a, b) => { if (a.length !== b.length || a.length < 5) return false; let n = 0; for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) n++; return n === 1; };
+const typoIn = (texts, c) => { const C = String(c || '').toUpperCase(); if (!/^[A-Z0-9]{5,20}$/.test(C)) return false;
+  return (texts || []).some(t => (String(t || '').toUpperCase().match(/[A-Z0-9]{5,20}/g) || []).some(w => near1(w, C))); };
 const latin = h => String(h || '').replace(/^@/, '').toLowerCase().replace(/[.\-]/g, '_').replace(/[^a-z0-9_]/g, '');
 
 /* ---------- товары: фото из каталога Тильды, себестоимость из справочника ---------- */
@@ -1062,9 +1066,11 @@ function tasks(){
   S.found.filter(f => f.code && /^[A-Z0-9]{3,20}$/i.test(f.code) && f.st !== 'отклонена').forEach(f => {
     const b = findByHandle(f.h), code = String(f.code).toUpperCase(), l = M.links[code];
     if (!b || promoOf(b) === code || (l && l.b === b.id)) return;
+    const hasOrd = ORDERS.some(o => o.promo === code);   // сборка 23: старый ролик без заказов по коду — не задача
+    if (!hasOrd && M.win && f.d && f.d < addDays(TODAY, -M.win)) return;
     add({id:'pc-' + code, g:'Парсер', cls:'red', ic:'tag', tt:`${esc(f.h)} называет в ролике промокод ${esc(code)} — его нет в базе`,
       tx:`Ролик от ${dLong(f.d)}, ${fmt(f.views || 0)} просмотров. Если такого кода нет и в Тильде, покупатели получают ошибку — проверьте срочно.${ORDERS.some(o => o.promo === code) ? '' : ' В заказах этот код пока не встречался.'}`,
-      acts:[[`Записать ${code} блогеру`, 'codeFromPost', b.id + '|' + code, 'pri']]});
+      acts:[[`Записать ${code} блогеру`, 'codeFromPost', b.id + '|' + code, 'pri'], ['Не актуально', 'dismiss', 'pc-' + code]]});
   });
   S.sh.filter(s => !s.refused && s.b && !s.items.length).forEach(s => add({id:'noitems-' + s.id, g:'Отправить', cls:'amb', ic:'box',
     tt:`${s.id} — не указано, что отправили`, tx:`${esc(bh(s.b))}. Без товара не посчитать себестоимость посылки.`, acts:[['Указать товары', 'editItems', s.id, 'pri']]}));
@@ -2127,7 +2133,9 @@ const A = {
     toast('Публикация добавлена'); },
   foundPick:v => pickShip('К какой отправке?', s => !s.refused && s.b, sid => A.foundYes(v + '|' + sid)),
   foundNo:v => send({type:'foundNo', n:v}, () => { const f = S.found.find(x => x.n === v); if (f) f.st = 'отклонена'; }),
-  codeFromPost:v => { const [bid, code] = v.split('|'); send({type:'setPromo', b:bid, code, made:false}, () => { const b = S.bl.find(x => x.id === bid); b.promo = code; b.promoOk = false; }); },
+  codeFromPost:v => { const [bid, code] = v.split('|'), b = S.bl.find(x => x.id === bid);
+    if (b && b.promo && b.promoOk) { send({type:'link', code, b:bid, how:'назван в ролике'}, () => { S.links[code] = {b:bid, st:'ok', how:'назван в ролике'}; }); toast(`${esc(code)} записан к ${esc(b.h)} — продажи по нему пойдут блогеру`); return; }   // сборка 23: код уже создан — привязываем названный
+    send({type:'setPromo', b:bid, code, made:false}, () => { b.promo = code; b.promoOk = false; }); },
   exp:v => { CUR.exp[v] = !CUR.exp[v]; rToday(); },
   goShips:v => { CUR.shipF = v; location.hash = '#ships'; },
   shipF:v => { CUR.shipF = v; rShips(); }, blF:v => { CUR.blF = v; rBloggers(); }, blSort:v => { CUR.blSort = v; rBloggers(); },
@@ -2166,7 +2174,7 @@ const A = {
   setSent:v => { const [sid, d] = v.split('|'); send({type:'setSent', id:sid, date:d}, () => { S.sh.find(s => s.id === sid).sent = d; }); },
   pickSent:v => pickDate(`Дата отправки ${v}`, d => A.setSent(v + '|' + d), {value:M.s[v] && M.s[v]._sentOk ? M.s[v].sent : ''}),
   dropPost:v => send({type:'dropPost', p:v}, () => { S.po = S.po.filter(p => p.id !== v); }),
-  dismiss:v => send({type:'done', task:v, text: /^bf-/.test(v) ? 'подтвердил, что дата отправки ' + v.slice(3) + ' верна' : /^np-/.test(v) ? 'проверил профиль по ' + v.slice(3, 8) + ' — публикации пока нет' : 'закрыл задачу'}, () => { S.done[v] = 1; }),
+  dismiss:v => send({type:'done', task:v, text: /^bf-/.test(v) ? 'подтвердил, что дата отправки ' + v.slice(3) + ' верна' : /^np-/.test(v) ? 'проверил профиль по ' + v.slice(3, 8) + ' — публикации пока нет' : /^pc-/.test(v) ? 'промокод ' + v.slice(3) + ' из ролика — не актуален' : 'закрыл задачу'}, () => { S.done[v] = 1; }),
   toggleStop:v => { const b = M.b[v]; send({type:'stop', b:v, on:!b.stop}, () => { b.stop = !b.stop; }); closeAll(); },
   undo:v => { send({type:'undo', logId:v}, () => { S.log = S.log.filter(x => x.id !== v); }); toast('Отменяю…'); }
 };
