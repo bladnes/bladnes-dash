@@ -112,6 +112,10 @@ tr.ret-hi td{background:#21171a}
 .psnote{font-size:11.5px;color:#ffb3ae;margin:-4px 0 10px;line-height:1.5}
 .part{display:block;margin:1px 0 0 14px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:var(--tx2);opacity:.8}
 .was{display:block;margin-top:1px;font-size:10.5px;color:var(--tx2);opacity:.8}
+/* дроп — дата первой продажи товара (сборка 14.19) */
+.dropold{color:var(--tx2)}
+.pd-drop{font-size:12px;color:var(--tx2);margin:0 0 12px;line-height:1.5}
+.pd-drop b{color:var(--tx)}
 /* ровная вёрстка на ПК и телефоне (сборка 14.16): широкая таблица листается внутри своей карточки,
    а не распирает карточку и всю страницу; плитки с цифрами — ровными рядами (fitKpis) */
 .grid>*{min-width:0}
@@ -142,7 +146,7 @@ th{white-space:normal;vertical-align:bottom}
 <body>
 <div class="wrap">
   <h1>Bladnes — дашборд продаж</h1>
-  <div class="sub" id="meta"><span class="ver">сборка 14.16</span>
+  <div class="sub" id="meta"><span class="ver">сборка 14.19</span>
     Источник: архив заказов (заполняется вебхуком Тильды) · <span id="upd"></span></div>
 
   <div id="loading" class="msg">Загружаю данные из архива…</div>
@@ -1787,8 +1791,9 @@ let PROD_LAST = [];                 // товары выбранного пер�
 function buildProdIndex(){
   PROD_IDX = new Map();
   RAW.forEach(r => r.items.forEach(it => {
-    if (!PROD_IDX.has(it.ckey)) PROD_IDX.set(it.ckey, {names:new Set(), arts:new Set()});
+    if (!PROD_IDX.has(it.ckey)) PROD_IDX.set(it.ckey, {names:new Set(), arts:new Set(), first:r.date});
     const x = PROD_IDX.get(it.ckey);
+    if (r.date < x.first) x.first = r.date;       // первая продажа за всю историю — «Дроп» (сборка 14.19)
     x.names.add(it.name); x.last = it.name;       // RAW уже по датам — останется самое свежее название
     if (it.art && it.art !== '—') x.arts.add(baseSku(it.art));
     if (it.artRaw) x.arts.add(baseSku(it.artRaw));  // артикул до подмены (ART_ALIAS) — тоже ищется
@@ -1854,6 +1859,40 @@ function artLine(r){
     + escHtml(r.art.replace(/[\s\-–]+(xxxl|xxl|xl|xs|s|m|l)$/i, '')) + '</span>';
 }
 
+/* ---------- дроп: когда товар впервые купили (сборка 14.19, 10.12.2026) ----------
+ * Даты появления товара на сайте нет ни в Тильде (у товара каталога нет даты создания), ни в архиве.
+ * Берём день первого заказа с этим товаром за ВСЮ историю — не за выбранный период и без оглядки
+ * на фильтры: в день дропа вещь покупают сразу, так что у дропов это и есть день выхода.
+ * История заказов начинается 20.04.2026. Товар, купленный в её первые DROP_OLD_DAYS дней, был на сайте
+ * и раньше — точной даты у него нет, показываем «до 20.04.26». Склеенный товар (PROD_MERGE) — по самому
+ * раннему из своих артикулов. */
+const DROP_OLD_DAYS = 14;
+const dropShort = d => d.slice(8) + '.' + d.slice(5,7) + '.' + d.slice(2,4);
+const dropFull = d => d.split('-').reverse().join('.');
+function dropOf(ckey){
+  const x = PROD_IDX.get(ckey);
+  if (!x || !x.first || !RAW.length) return null;
+  const start = RAW[0].date;                     // RAW по датам — это первый заказ истории
+  return {date: x.first, start, old: repDays(start, x.first) < DROP_OLD_DAYS};
+}
+function dropCell(ckey){
+  const d = dropOf(ckey);
+  if (!d) return '—';
+  return d.old
+    ? `<span class="dropold" title="Первая покупка — ${dropFull(d.date)}, в первые дни истории заказов. На сайте товар появился раньше, точной даты нет">до ${dropShort(d.start)}</span>`
+    : `<span title="Первая продажа на сайте">${dropShort(d.date)}</span>`;
+}
+// строка в карточке товара (над графиком)
+function dropLine(ckey){
+  const d = dropOf(ckey);
+  if (!d) return '';
+  if (d.old) return `<div class="pd-drop">Дроп: <b>до ${dropFull(d.start)}</b> — товар купили уже в первые дни истории заказов
+    (первая покупка ${dropFull(d.date)}), на сайте он появился раньше, точной даты нет</div>`;
+  const n = repDays(d.date, mskToday());
+  return `<div class="pd-drop">Дроп: <b>${dropFull(d.date)}</b>, ${DAYS_RU[new Date(d.date + 'T00:00:00').getDay()]}
+    — первая продажа на сайте · ${n > 0 ? n + ' ' + plural(n,'день','дня','дней') + ' назад' : 'сегодня'}</div>`;
+}
+
 function tableProd(all){
   PROD_LAST = all;
   const el = document.getElementById('tProd');
@@ -1866,12 +1905,14 @@ function tableProd(all){
       + '» за выбранный период ничего не нашлось. Поиск идёт по названию, артикулу и типу вещи.</td></tr></tbody>';
     return;
   }
-  const st = sortState['tProd'] || {i:1, dir:-1};
+  const st = sortState['tProd'] || {i:2, dir:-1};
   // доля прибыли — от всех товаров периода, а не от найденных: иначе цифра в строке
   // менялась бы от того, что набрано в поиске
   const totProfit = all.reduce((s,x) => s + Math.max(0, x.profit), 0);
   const cols = [
     {t:'Товар', v:r=>r.name, f:r=>r.name + (r.hasCost ? '' : ' <span class="tag" style="background:#3a2226;color:#ffb3ae">нет СС</span>') + artLine(r)},
+    {t:'<span title="Когда товар впервые купили на сайте. У дропа это день выхода">Дроп</span>',
+     v:r=>(dropOf(r.ckey) || {}).date || '', f:r=>dropCell(r.ckey)},
     {t:'Штук', v:r=>r.qty, f:r=>fmt(r.qty)},
     {t:'Возвраты', v:r=>r.qty ? r.retQty / r.qty : 0, f:r=>r.retQty
       ? `<span class="neg">${fmt(r.retQty)} шт</span> <span style="color:var(--tx2);font-size:11px">${(r.retQty/r.qty*100).toFixed(0)}%</span>` : '—'},
@@ -1912,7 +1953,7 @@ function tableProd(all){
   // при поиске итог — по найденным товарам, а «доля прибыли» — сколько они дают вместе
   const share = searching && totProfit
     ? (sum(p, x => x.hasCost && x.profit > 0 ? x.profit : 0) / totProfit * 100).toFixed(1) + '%' : '100%';
-  html += '</tbody><tfoot><tr>' + [searching ? 'Итого по найденному' : 'Итого', fmt(tq),
+  html += '</tbody><tfoot><tr>' + [searching ? 'Итого по найденному' : 'Итого', '', fmt(tq),
     trq ? fmt(trq) + ' шт · ' + (trq/tq*100).toFixed(1) + '%' : '—', money(ts), money(tc), '',
     money(tp), tn ? (tp/tn*100).toFixed(1)+'%' : '—', tc ? (tn/tc).toFixed(2)+'×' : '—', share,
     fmt(sum(p,x=>x.orders))].map(t=>`<td>${t}</td>`).join('') + '</tr></tfoot>';
@@ -1979,6 +2020,7 @@ function prodDetail(ckey, name){
   const cls = diff > 0 ? 'up' : diff < 0 ? 'down' : '';
 
   const html = `<div class="det-wrap pd">
+    ${dropLine(ckey)}
     <div class="pd-top">
       <div class="pd-kpis">
         <div class="pd-kpi"><span>Последние ${win} ${plural(win,'день','дня','дней')}</span><b>${unit(tCur)}</b></div>
