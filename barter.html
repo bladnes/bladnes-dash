@@ -375,7 +375,7 @@ table.t tr.clk{cursor:pointer}table.t tr.clk:hover td{background:#1b2430}
 <script>
 'use strict';
 /* =====================================================================
-   Бартер bladnes — рабочий интерфейс (сборка 25: защита промокодов — описание правила; сборка 24, 09.12.2026: «Списать» — потери не по вине отдела, только Степан; сборка 23, 08.12.2026: опечатка в коде, задача «называет промокод»; сборка 22, 04.12.2026: бонус только за новых покупателей; сборка 21, 02.12.2026: смена промокода, код = один бартер; сборка 20, 30.11.2026: проверка без Степана; сборка 19, 26.11.2026: возвраты из CloudPayments; сборка 18, 26.11.2026: новые правила расчёта и бонус; сборка 17, 19.11.2026: окно учёта заказов по промокоду; сборка 16, 11.11.2026: мягкий режим проверки кабинета СДЭК; сборка 15, 11.11.2026: кожаная куртка с сайта, себестоимость 3 335,64; сборка 14, 10.11.2026: промокод из подписи, дубль публикации понятнее, площадка по ссылке; сборка 13, 10.11.2026: все посылки — из кабинета СДЭК бартера, разбор и проверка Степана).
+   Бартер bladnes — рабочий интерфейс (сборка 26: предохранители от невозможных чисел; сборка 25: защита промокодов — описание правила; сборка 24, 09.12.2026: «Списать» — потери не по вине отдела, только Степан; сборка 23, 08.12.2026: опечатка в коде, задача «называет промокод»; сборка 22, 04.12.2026: бонус только за новых покупателей; сборка 21, 02.12.2026: смена промокода, код = один бартер; сборка 20, 30.11.2026: проверка без Степана; сборка 19, 26.11.2026: возвраты из CloudPayments; сборка 18, 26.11.2026: новые правила расчёта и бонус; сборка 17, 19.11.2026: окно учёта заказов по промокоду; сборка 16, 11.11.2026: мягкий режим проверки кабинета СДЭК; сборка 15, 11.11.2026: кожаная куртка с сайта, себестоимость 3 335,64; сборка 14, 10.11.2026: промокод из подписи, дубль публикации понятнее, площадка по ссылке; сборка 13, 10.11.2026: все посылки — из кабинета СДЭК бартера, разбор и проверка Степана).
    Читает и пишет через скрипт «Bladnes — бартер (база и API)» на stepan.wb.
    Вход по PIN (свойства скрипта PIN_MATVEY / PIN_STEPAN), телефон запоминает PIN.
    Действия уходят в очередь: сеть пропала — отправятся, когда появится.
@@ -537,12 +537,17 @@ async function api(params, tries){
   }
   throw last;
 }
+const SHIP_MAX = 20000, SHIP_ODD = 5000, COGS_MAX = 300000, VIEWS_MAX = 500000000;
+const shBad = s => { if (s.bad) return s; const bad = [], o = {};
+  [['ship','доставка',SHIP_MAX], ['cogs','товар',COGS_MAX], ['extra','доплата',SHIP_MAX]].forEach(x => { const v = s[x[0]];
+    if (v == null || v === '' || (isFinite(+v) && +v >= 0 && +v <= x[2])) return; bad.push(x[1] + ' ' + (isFinite(+v) ? money(+v) : String(v))); o[x[0]] = 0; });
+  return bad.length ? Object.assign({}, s, o, {bad}) : s; };
 function fromServer(d){
   const items = {};
   (d.it || []).forEach(i => (items[i.s] = items[i.s] || []).push(i));
   return {
     bl: d.bl.map(b => Object.assign({}, b, {raw: b.note || '', fol: b.fol || 0})),
-    sh: d.sh.map(s => Object.assign({}, s, {items: items[s.id] || [], promised: s.promised || [], ship: s.ship || 0, cogs: s.cogs || 0, extra: s.extra || 0})),
+    sh: d.sh.map(shBad).map(s => Object.assign({}, s, {items: items[s.id] || [], promised: s.promised || [], ship: s.ship || 0, cogs: s.cogs || 0, extra: s.extra || 0})),
     po: d.po, ms: d.ms, found: d.found || [], log: d.log || [], cfg: d.cfg || {},
     links: Object.fromEntries((d.links || []).map(l => [l.code, {b: l.b || null, st: l.st === 'no' ? 'no' : 'ok', how: l.how, from: l.from || '', to: l.to || '', off: l.off || ''}])),
     bn: d.bn || [], cd: d.cd || [], chk: Object.fromEntries((d.chk || []).map(c => [c.obj, c])), cdekSince: d.cdekSince || '2026-10-26',
@@ -987,7 +992,12 @@ function tasks(){
     tt:`${esc(bh(s.b))} — трек ${esc(s.track)} не найден в кабинете СДЭК бартера`,
     tx:`${s.id}. Проверьте номер в кабинете бартера и исправьте. Посылки блогерам — только из кабинета бартера; если эта ушла не оттуда, заказы по ней пойдут в бонус только после публикации блогера.`,
     acts:[['Исправить трек', 'track', s.id, 'pri']]}));
-  S.sh.filter(s => s._sentOk && s.b && !s.ship && !s.refused && !nf(s) && !(s.svc === 'СДЭК' && cdekOk(s.track) && s.cdek !== 'не найден')).forEach(s => add({id:'nc-' + s.id, g:'Отправить', cls:'amb', ic:'truck',
+  S.sh.filter(s => s.bad && s.bad.length && s.b && !s.wo).forEach(s => { const goodsOnly = s.bad.every(x => /^товар/.test(x));
+    add({id:'bad-' + s.id + '-' + s.bad.length, g:'Отправить', cls:'red', ic:'truck',
+      tt:`${esc(bh(s.b))} — невозможная сумма: ${esc(s.bad.join(', '))}`,
+      tx:`${s.id}. Такого числа быть не может — похоже, в поле суммы попал номер трека или лишние нули. В расчёт оно не идёт, поэтому расходы отдела сейчас занижены. Впишите верную сумму.`,
+      acts:[goodsOnly ? ['Исправить товары', 'editItems', s.id, 'pri'] : ['Исправить стоимость', 'track', s.id, 'pri']]}); });
+  S.sh.filter(s => s._sentOk && s.b && !s.ship && !s.bad && !s.refused && !nf(s) && !(s.svc === 'СДЭК' && cdekOk(s.track) && s.cdek !== 'не найден')).forEach(s => add({id:'nc-' + s.id, g:'Отправить', cls:'amb', ic:'truck',
     tt:`${esc(bh(s.b))} — нет стоимости доставки`, tx:`${s.id}${s.svc ? ' · ' + esc(s.svc) : ''}${s.track ? ' ' + esc(s.track) : ''}, отправлена ${dRu(s.sent)}. Впишите, сколько заплатили за доставку, — сумма есть в приложении СДЭК. Без неё расходы отдела занижены.`, acts:[['Внести стоимость', 'track', s.id, 'pri']]}));
   // 3. промокоды из заказов
   Object.entries(M.links).filter(([c, l]) => l.st === 'pending').forEach(([c, l]) => {
@@ -1254,13 +1264,16 @@ function deliveryFields(st){
     <div class="fld" style="margin-top:12px"><label>Трек-номер${cdek ? '' : ' <span class="dim">— если есть</span>'}</label>
       <div class="inb"><input class="in" id="trk" ${cdek ? 'inputmode="numeric"' : 'autocapitalize="characters"'} placeholder="${cdek ? 'номер из приложения СДЭК' : 'номер отправления'}" value="${esc(st.track)}"><button class="ib" id="trkP" title="Вставить">${icon('paste')}</button></div>
       <div class="hint warn" id="trkW" style="${cdek && st.track && !cdekOk(st.track) ? '' : 'display:none'}">У СДЭК номер из 10–11 цифр — проверьте, не вставилось ли лишнее.</div></div>
-    <div class="fld"><label>Стоимость доставки до блогера, ₽ <span class="dim">${cdek && cdekStrictOn() ? '— можно не вписывать: подтянется из СДЭК утром' : '— обязательно'}</span></label><input class="in" id="cst" inputmode="numeric" placeholder="сколько заплатили, например 780" value="${esc(st.cost)}"></div>
+    <div class="fld"><label>Стоимость доставки до блогера, ₽ <span class="dim">${cdek && cdekStrictOn() ? '— можно не вписывать: подтянется из СДЭК утром' : '— обязательно'}</span></label><input class="in" id="cst" inputmode="numeric" placeholder="сколько заплатили, например 780" value="${esc(st.cost)}">
+      <div class="hint warn" id="cstW" style="${+st.cost > SHIP_ODD ? '' : 'display:none'}">${costWarn(st)}</div></div>
     <div class="lab">Когда отправили</div><div class="chips wrap">${[[TODAY,'Сегодня'], [addDays(TODAY,-1),'Вчера']].map(x => `<button class="chip ${st.date === x[0] ? 'on' : ''}" data-dt="${x[0]}">${x[1]}</button>`).join('')}
       <input type="date" class="in" id="dtx" style="max-width:170px;min-height:38px;padding:6px 10px;font-size:14px" value="${st.date}" min="${M.start}" max="${TODAY}"></div>
     ${st.date < M.start && st.date !== st.orig ? `<div class="hint warn">Отсчёт — с ${dLong(M.start)} ${M.start.slice(0,4)}: раньше этой даты отправки не вносим.</div>` : ''}`;
 }
 // СДЭК: нужен только верный трек — стоимость и даты скрипт каждое утро берёт из кабинета бартера; другие службы — стоимость обязательна
-const deliveryValid = st => strictCdek(st) ? cdekOk(st.track) : ((st.svc === 'СДЭК' ? cdekOk(st.track) && (cdekStrictOn() || +st.cost > 0) : +st.cost > 0) && (st.date >= M.start || st.date === st.orig));
+const costWarn = st => +st.cost > SHIP_MAX ? (String(st.cost) === String(st.track || '').replace(/\D/g, '') ? 'Это номер трека, а не сумма. ' : 'Столько доставка стоить не может — не попал ли сюда номер трека? ') + 'Впишите, сколько заплатили.'
+  : +st.cost > SHIP_ODD ? 'Это больше обычного (300–2 500 ₽) — проверьте, нет ли лишней цифры.' : '';
+const deliveryValid = st => strictCdek(st) ? cdekOk(st.track) : !(+st.cost > SHIP_MAX) && ((st.svc === 'СДЭК' ? cdekOk(st.track) && (cdekStrictOn() || +st.cost > 0) : +st.cost > 0) && (st.date >= M.start || st.date === st.orig));
 function bindDelivery(root, st, draw, onChange){
   $$('[data-svc]', root).forEach(el => el.onclick = () => { const v = el.dataset.svc;
     st.svc = v === 'other' ? (OTHER_SVC.includes(st.svc) ? st.svc : OTHER_SVC[0]) : v; draw(); });
@@ -1269,7 +1282,7 @@ function bindDelivery(root, st, draw, onChange){
   const trk = $('#trk', root), w = $('#trkW', root);
   if (trk){ trk.oninput = () => { st.track = trk.value.trim(); if (w) w.style.display = st.svc === 'СДЭК' && st.track && !cdekOk(st.track) ? '' : 'none'; onChange(); };
     $('#trkP', root).onclick = () => pasteInto(trk); }
-  const cst = $('#cst', root); if (cst) cst.oninput = () => { st.cost = cst.value.replace(/[^\d]/g, ''); onChange(); };
+  const cst = $('#cst', root); if (cst) cst.oninput = () => { st.cost = cst.value.replace(/[^\d]/g, ''); const cw = $('#cstW', root); if (cw) { cw.textContent = costWarn(st); cw.style.display = +st.cost > SHIP_ODD ? '' : 'none'; } onChange(); };
 }
 
 /* ---------- форма: новая отправка ---------- */
@@ -1764,7 +1777,7 @@ function measureForm(pid){
     <div class="hint" style="margin-top:10px">Для TikTok и Reels вводить не нужно — это на случай закрытого аккаунта или сторис.</div>`,
     foot:`<button class="btn pri" id="svM">Сохранить</button>`});
   $('#v', sh.b).oninput = e => st.v = e.target.value.replace(/[^\d]/g, '');
-  $('#svM', sh.f).onclick = () => { if (!st.v) return;
+  $('#svM', sh.f).onclick = () => { if (!st.v) return; if (+st.v > VIEWS_MAX) { toast('Столько просмотров не бывает — проверьте число'); return; }
     send({type:'addMeasure', p:p.id, v:+st.v}, () => S.ms.push({p:p.id, d:TODAY, v:+st.v, src:'вручную'})); sh.close(); toast('Замер сохранён'); };
 }
 
@@ -1997,6 +2010,7 @@ function rHow(){
     <h3>Доставка до блогера</h3>
     <ul>
       <li><b>Стоимость доставки входит в расходы отдела</b> — как и в таблице (колонка «Доставка, ₽»): по 28 отправкам это 22 150 ₽ при 60 361 ₽ товара.</li>
+      <li><b>Сборка 26: защита от невозможных чисел.</b> Если в поле суммы попал номер трека или лишние нули, система это число не примет и подскажет, что не так: доставка одной посылки — не больше 20 000 ₽, товар — не больше 50 000 ₽ за штуку и 20 штук, просмотры — не больше 500 млн, настройки — в разумных границах. Если такое число уже записано, в расчёт оно не идёт, в «Сегодня» появляется красная задача «невозможная сумма», а месяц для бонуса не закрывается, пока её не исправят. Заказ из архива с невозможной суммой в расчёт не берётся.</li>
       <li><b>Сборка 25: защита промокодов (работает с 1 декабря).</b> В расчёте бонуса работает защита от покупок, которые система расценивает как попытку покупателя специально найти и использовать промокод блогера. Признак один: человек уже покупал в магазине раньше (та же почта или телефон). Он знает магазин и перед оплатой находит код в ленте или в поиске — блогер его не привёл. Такой заказ остаётся в итогах отдела и у блогера, но в бонус не входит; в карточке блогера он помечен «защита промокодов». Первая покупка человека по коду блогера считается полностью. Заказы в пределах суток — одна покупка; заказ после полного возврата (обмен) повторным не считается. Закрытые месяцы не пересчитываются.</li>
       <li><b>Сборка 24, 09.12: «Списать».</b> Если посылка пропала не по вине отдела (таможня, служба доставки), Степан списывает её в карточке отправки и пишет причину. Товар и доставка уходят из расходов отдела и из расчёта бонуса, сумма видна в «Итогах» строкой «Списано в потери». Матвей списать не может; «Отказ или потеря» по-прежнему оставляет расходы. После закрытия месяца списать нельзя.</li>
       <li><b>Сборка 18, 26.11: новые правила расчёта и бонус.</b> С 26 ноября заказ по промокоду засчитывается 30 дней после последней отправки или публикации блогера (заказы раньше этой даты посчитаны по-старому). В «Итогах» — блок «Бонус Матвея»: 30 % от результата месяца, не больше ФОТ, выплата через 45 дней после конца месяца; в этот день месяц закрывается и больше не пересчитывается; минус месяца переносится на следующий. В бонус идут заказы, у которых отправка и промокод проверены Степаном. Когда срок кода вышел — задача «выключите код в Тильде». </li>
@@ -2102,6 +2116,9 @@ function settings(){
       returns: [...new Set($('#c_ret', sh.b).value.match(/\d{6,14}/g) || [])]};
     if (c.rulesFrom == null) c.rulesFrom = '2026-11-26'; if (c.newFrom == null) c.newFrom = '2026-12-01'; if (!Array.isArray(c.returns)) c.returns = [];
     $$('[data-fot]', sh.b).forEach(i => { const s = i.value.replace(/[^\d]/g, ''); if (s !== '') nx.fot[i.dataset.fot] = +s; else delete nx.fot[i.dataset.fot]; });
+    const odd = nx.fotRate > 1000000 || Object.keys(nx.fot).some(m => nx.fot[m] > 1000000) ? 'ФОТ — не больше 1 000 000 ₽ в месяц' : nx.cpm < 1 || nx.cpm > 100000 ? 'эталон CPM — от 1 до 100 000 ₽'
+      : !Number.isInteger(nx.pubDays) || nx.pubDays < 1 || nx.pubDays > 180 ? 'срок на публикацию — от 1 до 180 дней' : !Number.isInteger(nx.transit) || nx.transit < 0 || nx.transit > 60 ? 'дней в пути — от 0 до 60' : '';
+    if (odd) { toast('Не сохранено, проверьте число: ' + odd); return; }
     Object.keys(nx).forEach(k => { if (JSON.stringify(nx[k]) !== JSON.stringify(c[k])) send({type:'cfg', k, v:nx[k]}, () => c[k] = nx[k]); });
     sh.close(); toast('Настройки сохранены');
   };
