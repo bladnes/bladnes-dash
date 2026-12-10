@@ -146,7 +146,7 @@ th{white-space:normal;vertical-align:bottom}
 <body>
 <div class="wrap">
   <h1>Bladnes — дашборд продаж</h1>
-  <div class="sub" id="meta"><span class="ver">сборка 14.19</span>
+  <div class="sub" id="meta"><span class="ver">сборка 14.20</span>
     Источник: архив заказов (заполняется вебхуком Тильды) · <span id="upd"></span></div>
 
   <div id="loading" class="msg">Загружаю данные из архива…</div>
@@ -582,8 +582,25 @@ function memGet(){ try { return JSON.parse(localStorage.getItem(MEM_KEY) || 'nul
 function memPut(s){ try { localStorage.setItem(MEM_KEY, JSON.stringify({ts:s.ts, gz:s.gz})); } catch(e){} }
 const MEM_AUX = 'bladnes_aux_v1';
 function memAuxGet(){ try { return JSON.parse(localStorage.getItem(MEM_AUX) || 'null'); } catch(e){ return null; } }
-function memAuxPut(){ try { localStorage.setItem(MEM_AUX, JSON.stringify({cost:[...COST], costRows:COST_ROWS, names:[...COST_NAME], ret: RET ? [...RET] : null})); } catch(e){} }
+function memAuxPut(){ try { localStorage.setItem(MEM_AUX, JSON.stringify({cost:[...COST], costRows:COST_ROWS, names:[...COST_NAME], ret: RET ? [...RET] : null, appret: window.APPRET || null})); } catch(e){} }
 const SNAP_OK = typeof DecompressionStream !== 'undefined';
+/* ---------- возвраты с нового сайта (сборка 14.20, 10.12.2026) ----------
+ * Лист «Возвраты» с конца ноября не пополняется: возвраты ведут в приложении склада. Ту же сводку, по которой
+ * считает dash.bladnes.com, страница на GitHub берёт у него же — поэтому цифры возвратов совпадают.
+ * В сводке только номера заказов, артикулы, размеры и суммы. Не ответил — берём прошлую из памяти браузера,
+ * а если и её нет, пишем в шапке, что возвраты неполные. */
+const APPRET_URL = 'https://dash.bladnes.com/api/returns';
+let APPRET_ERR = '';
+async function appRetGet(){
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 12000);
+  try {
+    const r = await fetch(APPRET_URL + '?key=' + API_KEY, {cache: 'no-store', credentials: 'omit', signal: c.signal});
+    if (!r.ok) throw new Error('ответ ' + r.status);
+    const b = await r.json();
+    if (!b || !b.appret) throw new Error('пустой ответ');
+    return b.appret;
+  } finally { clearTimeout(t); }
+}
 
 async function load(force){
   const id = ++LOAD_ID;
@@ -597,11 +614,13 @@ async function load(force){
   pSnap.catch(() => {});
   const pCost = gviz(COST_SHEET_ID, COST_GID, COST_QUERY);
   const pRet  = gviz(SHEET_ID, RET_GID, 'select *', 0);
-  pCost.catch(() => {}); pRet.catch(() => {});
+  const pApp  = appRetGet();
+  pCost.catch(() => {}); pRet.catch(() => {}); pApp.catch(() => {});
   // 1) память браузера — показываем мгновенно, не дожидаясь ни справочников, ни снимка.
   // Себестоимость и возвраты тоже берём из памяти (только артикулы с ценой и номера
   // возвращённых заказов — никаких имён и адресов с листа «Возвраты»).
   let shown = false;
+  if (!window.APPRET){ const a = memAuxGet(); window.APPRET = (a && a.appret) || null; }
   if (!force && !RAW.length && SNAP_OK){
     const m = memGet(), aux = memAuxGet();
     if (m && m.gz && aux){
@@ -614,7 +633,8 @@ async function load(force){
   RET_ERR = '';
   await Promise.all([
     pCost.then(onCost, () => { if (!shown){ COST = new Map(); COST_ROWS = 0; COST_NAME = new Map(); } }),
-    pRet.then(onReturns, m => { if (!shown){ RET = null; RET_ERR = m; } })
+    pRet.then(onReturns, m => { if (!shown){ RET = null; RET_ERR = m; } }),
+    pApp.then(a => { window.APPRET = a; APPRET_ERR = ''; }, e => { APPRET_ERR = e.name === 'AbortError' ? 'не ответил за 12 секунд' : (e.message || 'нет связи'); })
   ]);
   if (id !== LOAD_ID) return;
   memAuxPut();
@@ -686,6 +706,8 @@ function onData(resp){
       id,
       returned: !!(RET && id && RET.has(id)),
       retShip: 0,                         // обратная доставка, считается ниже
+      retRest: 0, retPart: false,         // возврат по вещам (APPRET, сборка 14.18): доставка, возвращённая покупателю; часть заказа
+      retPending: 0, retPendN: 0, retNoShip: false,
       date: dt.d, hour: dt.h, dow: (new Date(dt.d + 'T00:00:00').getDay() + 6) % 7,
       email: String(parseCell(c[2]) || '').trim().toLowerCase(),
       price,                              // сумма заказа как в таблице
@@ -723,6 +745,7 @@ function onData(resp){
   const avgAll = avg(RAW.filter(r => r.delivPrice > 0).map(r => r.delivPrice));
   RAW.forEach(r => { if (r.returned)
     r.retShip = Math.round(r.delivPrice || avg(bySvc.get(r.delivery) || []) || avgAll); });
+  applyAppReturns(r => avg(bySvc.get(r.delivery) || []) || avgAll);
   buildProdIndex();                   // для поиска по товарам
   setCats();                          // категория каждой позиции — по типу вещи из PROD_IDX
   document.getElementById('loading').style.display = 'none';
@@ -734,7 +757,8 @@ function onData(resp){
 // строка в шапке: откуда и на какое время данные
 function setUpd(){
   const lastDate = RAW.length ? RAW[RAW.length-1].date.split('-').reverse().join('.') : '—';
-  const retFound = RAW.filter(r => r.returned).length;
+  const retFound = RAW.filter(r => RET && RET.has(r.id)).length;           // строки листа «Возвраты», нашедшиеся в архиве
+  const retApp = RAW.filter(r => hasRet(r) && !(RET && RET.has(r.id))).length;   // по вещам: приложение склада и CloudPayments (14.18)
   document.getElementById('upd').innerHTML = (SNAP_TS
       ? 'данные на <b>' + SNAP_TS.slice(8,10) + '.' + SNAP_TS.slice(5,7) + ' ' + SNAP_TS.slice(11) + ' МСК</b>'
         + (SNAP_SRC && SNAP_SRC !== 'снимок' ? ' <span style="color:var(--tx2)">(' + SNAP_SRC + ')</span>' : '')
@@ -742,13 +766,17 @@ function setUpd(){
     + (FALLBACK ? ' · <b style="color:#d64545">архив не ответил (' + FALLBACK + '), данные из старой таблицы</b>' : '')
     + ' · заказов: <b>' + RAW.length + '</b> · последний в архиве: <b>' + lastDate + '</b>'
     + ' · артикулов в справочнике себестоимости: <b>' + COST_ROWS + '</b>'
-    + (RET ? ' · возвратов: <b>' + retFound + '</b>'
+    + (RET ? ' · возвратов: <b>' + (retFound + retApp) + '</b>'
+        + (retApp ? ' <span style="color:var(--tx2)">(из приложения склада и CloudPayments — ' + retApp + ')</span>' : '')
         // До середины сентября возвраты ВЫРЕЗАЛИ из «Покупок», а не копировали, поэтому
         // в архив (импорт 17.09) они не попали: в выручке их нет, и вычитать нечего.
         // На 03.10.2026 таких 32 — все заказы до 11.09.2026.
         + (RET.size > retFound ? ' <span style="color:var(--tx2)" title="Эти возвраты вырезали из таблицы «Покупки» до запуска архива, поэтому в выручке их и так нет">(ещё '
           + (RET.size - retFound) + ' старых — в выручке их и так нет)</span>' : '')
-      : ' · <b style="color:#d64545">лист «Возвраты» не загрузился (' + RET_ERR + ') — прибыль без учёта возвратов</b>');
+      : ' · <b style="color:#d64545">лист «Возвраты» не загрузился (' + RET_ERR + ') — прибыль без учёта возвратов</b>')
+    + (APPRET_ERR && !window.DASH_LOAD ? ' · <b style="color:#d64545">' + (window.APPRET
+        ? 'свежие возвраты не пришли, показаны прошлые' : 'возвраты из приложения склада не загрузились, их меньше, чем на самом деле')
+        + ' (' + APPRET_ERR + ')</b>' : '');
 }
 
 /* ---------- фильтры ---------- */
@@ -867,9 +895,62 @@ function catSlice(rows){
     return {...r, src: r, cats: [cat], items: its, units: sum(its, it => it.qty), cogs, noCostQty, noCostSum,
       price: r.price * k, goods: r.goods * k, subtotal: r.subtotal * k, received: r.received * k,
       shipPaid: r.shipPaid * k, ourLog: r.ourLog * k, delivPrice: r.delivPrice * k,
-      discount: r.discount * k, retShip: r.retShip * k, acqFact: r.acqFact === null ? null : r.acqFact * k};
+      discount: r.discount * k, retShip: r.retShip * k, acqFact: r.acqFact === null ? null : r.acqFact * k,
+      retRest: (r.retRest || 0) * k, retPending: (r.retPending || 0) * k, retPart: !r.returned && its.some(it => it.retQ > 0)};
   });
 }
+
+/* ---------- возвраты по вещам (сборка 14.18, схема утверждена Степаном 08.12.2026) ----------
+ * Источник — сервер dash (window.APPRET): возвраты из приложения склада и возвраты денег в CloudPayments,
+ * которых нет в приложении. Страница на GitHub берёт ту же сводку через appRetGet().
+ * Вещь из возврата не нашлась в заказе (в приложении записана другая) — вычитаем возвращённые за неё деньги (retRest).
+ * Лист «Возвраты» главнее: такой заказ уже возвращён целиком. Вещи сопоставляются по артикулу и размеру.
+ * Возврат CloudPayments без приложения: не меньше суммы за вещи — заказ целиком (сверх — возвращённая доставка),
+ * меньше — компенсация (retRest).
+ * Деньги ещё не ушли (ждём посылку, к выплате) — только «в пути», в расчёт не входят.
+ * Обратная доставка: оценка, как раньше; «Отмена до отправки» и «Нет на складе» — ноль (вещь не уезжала).
+ * Подробно — docs/03-логика-расчётов.md, «Возвраты по вещам». */
+function applyAppReturns(estShip){
+  const A = window.APPRET;
+  if (!A) return;
+  const norm = x => String(x || '').trim().toLowerCase();
+  RAW.forEach(r => {
+    const g = A[r.id];
+    if (!g || r.returned) return;
+    (g.items || []).forEach(([sku, size, q, pay]) => {
+      let left = q || 1;
+      const pick = strict => r.items.forEach(it => {
+        if (left <= 0) return;
+        const free = it.qty - (it.retQ || 0);
+        if (free <= 0 || (size && it.size !== size)) return;
+        if (strict && norm(it.artRaw || it.art) !== norm(sku) && norm(it.art) !== norm(sku)) return;
+        const take = Math.min(left, free); it.retQ = (it.retQ || 0) + take; left -= take;
+      });
+      pick(true);
+      if (left > 0) pick(false);          // артикул в заказе записан иначе — берём вещь того же размера
+      if (left > 0) r.retRest += (pay || 0) * left;   // такой вещи в заказе нет — хотя бы деньги
+    });
+    if (g.cpOnly){
+      // вернули не меньше, чем покупатель заплатил за вещи, — значит, вернули заказ целиком; сверх этого — доставка
+      const goodsNet = r.goods - (r.discount || 0);
+      if (g.cpOnly >= goodsNet - 1){ r.items.forEach(it => { it.retQ = it.qty; }); r.retRest += Math.max(0, g.cpOnly - goodsNet); }
+      else r.retRest += g.cpOnly;             // часть денег без вещей — компенсация
+    }
+    r.retRest += g.rest || 0;
+    r.retPending = g.pending || 0; r.retPendN = g.pendN || 0; r.retNoShip = !!g.noShip;
+    if (r.items.length && r.items.every(it => (it.retQ || 0) >= it.qty)) r.returned = true;
+    r.retPart = !r.returned && r.items.some(it => it.retQ > 0);
+    if (r.returned || r.retPart) r.retShip = r.retNoShip ? 0 : Math.round(r.delivPrice || estShip(r));
+  });
+}
+const itSum = (a, f) => a.reduce((s, x) => s + f(x), 0);
+const retQ = (r, it) => r.returned ? it.qty : Math.min(it.qty, it.retQ || 0);    // штук позиции вернули
+const hasRet = r => r.returned || r.retPart;
+const retGoodsOf = r => r.returned ? r.goods : itSum(r.items, it => it.qty ? it.sum * retQ(r, it) / it.qty : 0);
+const retCovOf = r => r.returned ? r.goods - r.noCostSum
+  : itSum(r.items, it => it.cost !== null && it.qty ? it.sum * retQ(r, it) / it.qty : 0);
+const retCogsOf = r => r.returned ? r.cogs : itSum(r.items, it => it.cost !== null ? it.cost * retQ(r, it) : 0);
+const retUnitsOf = r => itSum(r.items, it => retQ(r, it));
 
 /* ---------- экономика заказа ---------- */
 // Прибыль = выручка за товар − себестоимость − эквайринг − логистика за наш счёт.
@@ -896,10 +977,12 @@ const ACQ_EST = [ ['2000-01-01', 0.047], ['2026-09-16', 0.042] ];
 const acqEstRate = d => { let x = ACQ_EST[0][1]; ACQ_EST.forEach(([from, k]) => { if (d >= from) x = k; }); return x; };
 const acqOf = r => r.acqFact !== null ? r.acqFact : r.price * acqEstRate(r.date);
 const wOf = r => r.goods ? (r.goods - r.noCostSum) / r.goods : 0;  // доля позиций с СС в заказе
-const coveredOf = r => r.returned ? 0 : r.goods - r.noCostSum;    // выручка, участвующая в расчёте
-const cogsOf = r => r.returned ? 0 : r.cogs;
-const retShipOf = r => r.returned ? r.retShip : 0;
-const profitOf = r => coveredOf(r) - cogsOf(r) - (acqOf(r) + r.ourLog + retShipOf(r)) * wOf(r);
+// Возврат по вещам (сборка 14.18): уходят только вернувшиеся позиции; заказ целиком — как раньше (0 и 0).
+// retRest — доставка, возвращённая покупателю сверх цены вещей (или компенсация), — расход.
+const coveredOf = r => r.goods - r.noCostSum - retCovOf(r);    // выручка, участвующая в расчёте
+const cogsOf = r => r.cogs - retCogsOf(r);
+const retShipOf = r => hasRet(r) ? r.retShip : 0;
+const profitOf = r => coveredOf(r) - cogsOf(r) - (acqOf(r) + r.ourLog + retShipOf(r) + (r.retRest || 0)) * wOf(r);
 
 /* ---------- агрегации ---------- */
 function group(rows, keyFn){
@@ -912,7 +995,7 @@ function group(rows, keyFn){
     g.orders++; g.units += r.units; g.sum += r.price; g.goods += r.goods; g.deliv += r.delivPrice;
     g.cogs += cogsOf(r); g.acq += acqOf(r) * wOf(r); g.ourLog += r.ourLog * wOf(r);
     g.profit += profitOf(r); g.noCostSum += r.noCostSum; g.covered += coveredOf(r);
-    if (r.returned){ g.ret += r.goods; g.retN++; g.retShip += retShipOf(r) * wOf(r); }
+    if (hasRet(r)){ g.ret += retGoodsOf(r); g.retN++; g.retShip += retShipOf(r) * wOf(r); }
     if (r.paid){ g.paidOrders++; g.paidSum += r.price; g.received += r.received; }
   });
   return [...m.values()].sort((x,y) => x.k < y.k ? -1 : 1);
@@ -1114,10 +1197,10 @@ function retBlock(rows){
   const pct = (x,y) => y ? (x/y*100).toFixed(1) + '%' : '—';
   const all  = rows.filter(r => r.date >= RET_FROM);           // для сумм
   const base = all.filter(r => r.date <= matureTo);             // для долей
-  const retAll = all.filter(r => r.returned);
-  const bRet = base.filter(r => r.returned);
-  // во что обошёлся возврат: упущенная валовая прибыль + обратная доставка
-  const lostOf = r => (r.goods - r.noCostSum - r.cogs) + retShipOf(r) * wOf(r);
+  const retAll = all.filter(hasRet);
+  const bRet = base.filter(hasRet);
+  // во что обошёлся возврат: упущенная валовая прибыль + обратная доставка + доставка, возвращённая покупателю
+  const lostOf = r => (retCovOf(r) - retCogsOf(r)) + (retShipOf(r) + (r.retRest || 0)) * wOf(r);
 
   document.getElementById('retNote').textContent = base.length
     ? `Доли считаются по заказам с ${dd(base[0].date)} по ${dd(base[base.length-1].date)}: `
@@ -1125,11 +1208,11 @@ function retBlock(rows){
       + `Суммы — по всем возвратам выбранного периода. Товары и разрезы, где продаж меньше ${RET_MIN_SOLD}, не показываем — процент там случайный.`
     : `В выбранном периоде нет заказов старше ${RET_MATURE} дней (или он раньше августа, когда возвраты ещё не учитывались) — долю возвратов считать рано. Выберите период пошире.`;
 
-  const bGoods = sum(base, r => r.goods), bRetGoods = sum(bRet, r => r.goods);
+  const bGoods = sum(base, r => r.goods), bRetGoods = sum(bRet, retGoodsOf);
   const k = [
     ['Возвращают', pct(bRet.length, base.length), `${bRet.length} из ${base.length} заказов`],
     ['Доля выручки', pct(bRetGoods, bGoods), 'ушло на возвраты'],
-    ['Вернули за период', fmt(retAll.length) + ' зак. · ' + fmt(sum(retAll, r => r.units)) + ' шт', money(sum(retAll, r => r.goods))],
+    ['Вернули за период', fmt(retAll.length) + ' зак. · ' + fmt(sum(retAll, retUnitsOf)) + ' шт', money(sum(retAll, retGoodsOf))],
     ['Стоили прибыли', money(sum(retAll, lostOf)), 'упущенная прибыль + обратная доставка'],
     ['Обратная доставка', money(sum(retAll, r => retShipOf(r) * wOf(r))), 'платим мы'],
     ['Чек возврата', money(bRet.length ? bRetGoods / bRet.length : 0),
@@ -1146,10 +1229,11 @@ function retBlock(rows){
     const g = pm.get(it.ckey);
     if (r.date >= g.last){ g.last = r.date; g.name = it.name; }
     g.qty += it.qty;
-    if (r.returned){
-      g.rq += it.qty; g.sz[it.size] = (g.sz[it.size] || 0) + it.qty;
+    const q = retQ(r, it);
+    if (q){
+      g.rq += q; g.sz[it.size] = (g.sz[it.size] || 0) + q;
       const w = r.goods ? it.sum / r.goods : 0;
-      g.lost += (it.cost !== null ? it.sum - it.cost * it.qty : 0) + r.retShip * w;
+      g.lost += (it.cost !== null ? (it.sum - it.cost * it.qty) * q / it.qty : 0) + r.retShip * w;
     }
   }));
   const pv = [...pm.values()];
@@ -1191,7 +1275,7 @@ function retBlock(rows){
   const total = {l:'Все заказы', n:base.length, r:bRet.length, all:true};
   if (base.length) seg.push(total);
   const addO = (l, pred) => { const o = base.filter(pred);
-    if (o.length >= RET_MIN_SEG) seg.push({l, n:o.length, r:o.filter(r => r.returned).length}); };
+    if (o.length >= RET_MIN_SEG) seg.push({l, n:o.length, r:o.filter(hasRet).length}); };
   addO('Чек до 5 тыс.',  r => r.goods < 5000);
   addO('Чек 5–10 тыс.',  r => r.goods >= 5000 && r.goods < 10000);
   addO('Чек от 10 тыс.', r => r.goods >= 10000);
@@ -1205,7 +1289,7 @@ function retBlock(rows){
   // размеры считаем по штукам, а не по заказам: в одном заказе бывают разные размеры
   ['S','M','L','XL','XXL'].forEach(s => {
     let n = 0, rr = 0;
-    base.forEach(r => r.items.forEach(it => { if (it.size === s){ n += it.qty; if (r.returned) rr += it.qty; } }));
+    base.forEach(r => r.items.forEach(it => { if (it.size === s){ n += it.qty; rr += retQ(r, it); } }));
     if (n >= RET_MIN_SEG) seg.push({l:'Размер ' + s + ' (шт)', n, r:rr});
   });
   const avgO = base.length ? bRet.length / base.length : 0;
@@ -1268,7 +1352,7 @@ function custBuild(){
       else if (last && last.every(x => x.returned) && gap <= REP_EXCH_D * 24){ last.push(r); exch++; }
       else occ.push([r]);
     });
-    const netOf = a => a.reduce((s, r) => s + (r.returned ? 0 : r.goods), 0);
+    const netOf = a => a.reduce((s, r) => s + r.goods - retGoodsOf(r), 0);
     list.push({k, rows, occ, n: occ.length, net: netOf(rows),
       first: rows[0].date, last: rows[rows.length - 1].date,
       second: occ.length > 1 ? occ[1][0].date : null,
@@ -1298,7 +1382,8 @@ function repeatBlock(rows){
   let netP = 0, netRep = 0;
   C.list.forEach(c => c.rows.forEach(r => {
     if (r.date < a || r.date > b || r.returned) return;
-    netP += r.goods; if (c.repRows.has(r)) netRep += r.goods; }));
+    const net = r.goods - retGoodsOf(r);
+    netP += net; if (c.repRows.has(r)) netRep += net; }));
   const W = (w, txt) => w.n >= 20 ? txt : '<span title="Мало покупателей, у которых окно уже прошло">—</span>';
   const B = s => `<b style="color:var(--tx)">${s}</b>`;
   const catOn = document.getElementById('cat').value;
@@ -1426,14 +1511,15 @@ function renderKpis(rows, a, b){
   const noCost = rows.reduce((s,r) => s+r.noCostSum, 0);
   const covered = rows.reduce((s,r) => s+coveredOf(r), 0);   // без возвратов и позиций без СС
   const gross  = covered - cogs;
-  const retRows = rows.filter(r => r.returned);
-  const retGoods = retRows.reduce((s,r) => s+r.goods, 0);
-  const retUnits = retRows.reduce((s,r) => s+r.units, 0);
+  const retRows = rows.filter(hasRet);
+  const retGoods = retRows.reduce((s,r) => s+retGoodsOf(r), 0);
+  const retUnits = retRows.reduce((s,r) => s+retUnitsOf(r), 0);
+  const pendRows = rows.filter(r => r.retPendN > 0);           // деньги ещё не ушли — в расчёт не входят
   const retShip  = retRows.reduce((s,r) => s+retShipOf(r)*wOf(r), 0);
   // во что обошлись возвраты: на сколько прибыль меньше, чем если бы заказы выкупили.
   // Эквайринг и доставку к покупателю мы заплатили бы в любом случае, поэтому сюда
   // входят только упущенная валовая прибыль и обратная доставка.
-  const retLoss  = retRows.reduce((s,r) => s + (r.goods - r.noCostSum - r.cogs) + retShipOf(r)*wOf(r), 0);
+  const retLoss  = retRows.reduce((s,r) => s + (retCovOf(r) - retCogsOf(r)) + (retShipOf(r) + (r.retRest || 0))*wOf(r), 0);
 
   const k = [
     ['Заказов', fmt(n), `${a.split('-').reverse().join('.')} → ${b.split('-').reverse().join('.')} · ${days} дн.`, ''],
@@ -1456,6 +1542,7 @@ function renderKpis(rows, a, b){
       ? `${fmt(retRows.length)} ${plural(retRows.length,'заказ','заказа','заказов')} · ${fmt(retUnits)} шт · `
         + `${share(retGoods, goods)} выручки · обратная доставка ${money(retShip)} · `
         + `стоили прибыли ${money(retLoss)}`
+        + (pendRows.length ? ` · в пути ${fmt(pendRows.length)} на ${money(pendRows.reduce((s,r) => s+r.retPending, 0))} (не в расчёте)` : '')
       : 'за период не было', retRows.length ? 'warn' : '']);
   if (disc > 0) k.push(['Скидки', money(disc), share(disc, goods) + ' от товара', '']);
   if (noCost > 0) k.push(['Без себестоимости', money(noCost),
@@ -1538,8 +1625,9 @@ function productAgg(rows){
     if (it.cost === null) g.noCostQty += it.qty;
     // вернули — себестоимость не тратится (вещь снова на складе), выручки нет,
     // а эквайринг, доставка к покупателю и обратная доставка остаются
-    if (r.returned){ g.retQty += it.qty; g.retSum += it.sum; g.retShip += r.retShip * w; }
-    else if (it.cost !== null) g.cogs += it.cost * it.qty;
+    const q = retQ(r, it);                         // вернули штук (сборка 14.18 — и часть заказа)
+    if (q){ g.retQty += q; g.retSum += it.sum * q / it.qty; g.retShip += r.retShip * w; }
+    if (it.cost !== null) g.cogs += it.cost * (it.qty - q);
   }));
   return [...m.values()].map(g => {
     const hasCost = g.noCostQty === 0 && (g.cogs > 0 || g.retQty === g.qty);
@@ -1673,7 +1761,8 @@ function dayDetail(rows){
       retQty:0, retSum:0});
     const g = m.get(k);
     g.qty += it.qty; g.sum += it.sum; g.ord.add(r.id || r.date + r.email);
-    if (r.returned){ g.retQty += it.qty; g.retSum += it.sum; }
+    const q = retQ(r, it);
+    if (q){ g.retQty += q; g.retSum += it.sum * q / it.qty; }
     if (g.cost === null && it.cost !== null) g.cost = it.cost;
   }));
   const list = [...m.values()].sort((a,b) => b.sum - a.sum || b.qty - a.qty);
@@ -1682,7 +1771,7 @@ function dayDetail(rows){
   const dProfit = rows.reduce((s,r) => s + profitOf(r), 0);
   const dCogs = rows.reduce((s,r) => s + cogsOf(r), 0);
   const dNoCost = rows.some(r => r.noCostQty > 0);
-  const dRet = rows.filter(r => r.returned);
+  const dRet = rows.filter(hasRet);
   const chans = [...new Set(rows.map(r => r.utm))].filter(x => x && x !== '(нет)');
   // самопроверка: разбор строки товаров должен сходиться с колонкой subtotal
   const ref = rows.reduce((s,r) => s + r.goods, 0);
@@ -2085,7 +2174,7 @@ function exportCsv(){
   const esc = v => '"' + String(v).replace(/"/g,'""') + '"';
   const m2 = v => Math.round(v * 100) / 100;     // при выбранной категории суммы — доля заказа, с копейками
   const csv = '﻿' + [head.map(esc).join(';')].concat(rows.map(r => [
-    r.date, r.hour, r.id, r.email, r.status, r.returned ? 'да' : '', m2(r.goods), m2(cogsOf(r)),
+    r.date, r.hour, r.id, r.email, r.status, r.returned ? 'да' : (r.retPart ? 'часть' : ''), m2(r.goods), m2(cogsOf(r)),
     r.payMethod, Math.round(acqOf(r)), r.acqFact !== null ? 'да' : 'оценка', m2(r.ourLog), m2(retShipOf(r)), Math.round(profitOf(r)),
     r.goods ? (profitOf(r)/r.goods*100).toFixed(1) : '',
     m2(r.discount), r.units, r.delivery, m2(r.delivPrice), r.cats.join(', '), r.utm, r.promo,
