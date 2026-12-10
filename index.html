@@ -146,7 +146,7 @@ th{white-space:normal;vertical-align:bottom}
 <body>
 <div class="wrap">
   <h1>Bladnes — дашборд продаж</h1>
-  <div class="sub" id="meta"><span class="ver">сборка 14.20</span>
+  <div class="sub" id="meta"><span class="ver">сборка 14.21</span>
     Источник: архив заказов (заполняется вебхуком Тильды) · <span id="upd"></span></div>
 
   <div id="loading" class="msg">Загружаю данные из архива…</div>
@@ -669,6 +669,22 @@ function fail(msg){
   el.className = 'msg err'; el.textContent = msg; el.style.display = '';
 }
 
+// Название на чужом языке (10.12.2026, сборка 14.21). Тильда шлёт в заказе название так, как оно было
+// на экране покупателя: браузер перевёл страницу на китайский — пришло «北约longsleeve肮脏的黑色», и товар
+// во всех таблицах переименовался (подписываем самым свежим названием). Артикул переводчик не трогает,
+// ключ товара (ckey) тот же, поэтому такое название заменяем самым свежим обычным названием того же
+// товара. Исходное остаётся в it.nameRaw. Цифры не меняются; обычного названия нет — оставляем как пришло.
+// Подпись «Размер: S» переводчик тоже съедает — у такой позиции размер берём из хвоста артикула («… black - S»).
+const FOREIGN_RE = /[^\p{Script=Latin}\p{Script=Cyrillic}\P{L}]/u;   // буква не из латиницы и не из кириллицы
+function fixForeignNames(){
+  const good = new Map();             // ключ товара → самое свежее обычное название (RAW уже по датам)
+  RAW.forEach(r => r.items.forEach(it => { if (!FOREIGN_RE.test(it.name)) good.set(it.ckey, it.name); }));
+  RAW.forEach(r => r.items.forEach(it => {
+    if (!FOREIGN_RE.test(it.name)) return;
+    if (it.size === '—'){ const m = normKey(it.art).match(SIZE_TAIL); if (m) it.size = m[1].toUpperCase(); }
+    if (good.has(it.ckey)){ it.nameRaw = it.name; it.name = good.get(it.ckey); }
+  }));
+}
 function onData(resp){
   const rows = (resp.table && resp.table.rows) || [];
   RAW = [];
@@ -734,6 +750,7 @@ function onData(resp){
     });
   });
   RAW.sort((a,b) => a.date < b.date ? -1 : a.date > b.date ? 1 : 0);
+  fixForeignNames();                  // название на чужом языке → обычное название того же товара
   // Обратную доставку оплачиваем мы, а её фактической цены нигде нет. Берём стоимость
   // доставки этого же заказа до покупателя (тот же пункт, та же служба). Если она
   // не заполнена — среднюю по этой службе, а если и её нет — среднюю по всем заказам.
