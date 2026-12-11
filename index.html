@@ -146,7 +146,7 @@ th{white-space:normal;vertical-align:bottom}
 <body>
 <div class="wrap">
   <h1>Bladnes — дашборд продаж</h1>
-  <div class="sub" id="meta"><span class="ver">сборка 14.22</span>
+  <div class="sub" id="meta"><span class="ver">сборка 14.23</span>
     Источник: архив заказов (заполняется вебхуком Тильды) · <span id="upd"></span></div>
 
   <div id="loading" class="msg">Загружаю данные из архива…</div>
@@ -1968,7 +1968,8 @@ function artLine(r){
 /* ---------- дроп: когда вещь впервые появилась в продаже (14.19, даты с Wildberries — 14.22, 11.12.2026) ----------
  * Многие вещи вышли на Wildberries задолго до сайта, поэтому дроп — самая ранняя из двух дат:
  *   1) DROP_WB — первое появление карточки на витрине WB по данным MPStats (поле first_date), снято 11.12.2026.
- *      Не дата создания карточки: её заводят за недели до выхода. У вещи с двумя карточками (v2) — по первой;
+ *      Не дата создания карточки: её заводят за недели до выхода. У вещи с двумя карточками (v2, удалённая) — по первой.
+ *      Первый заказ на WB раньше, чем карточку заметил MPStats, — берётся день заказа (14.23: HINAKO, trous-03 и ещё 6);
  *   2) день первого заказа на bladnes.com за ВСЮ историю (она с 20.04.2026) — не за выбранный период и без фильтров.
  * Ключ — ключ товара (ckey, строчными). Новый дроп дописывать не нужно, если он вышел на сайте не позже WB.
  * Товара нет в DROP_WB, а купили его в первые DROP_OLD_DAYS дней истории — точной даты нет: «до 20.04.26». */
@@ -1977,15 +1978,15 @@ const DROP_WB = {
   "vlong-01": '2023-12-28',
   "blong-13": '2024-03-30',
   "btl-01": '2024-04-13',
-  "trous-03": '2024-06-21',
-  "trous-04": '2024-07-17',
+  "trous-03": '2024-06-11',
+  "trous-04": '2024-07-16',
   "tslong-01": '2024-07-17',
   "trous-w08": '2024-10-08',
   "vlong-02": '2024-10-23',
   "helplesspeople": '2024-11-10',
+  "righteousnessisimmortal": '2024-11-10',
+  "shadowswithin": '2024-11-10',
   "trous-w09": '2024-11-10',
-  "righteousnessisimmortal": '2024-11-11',
-  "shadowswithin": '2024-11-11',
   "you're not real": '2025-01-04',
   "mlong-01": '2025-03-30',
   "shadowlattice": '2025-03-30',
@@ -2004,16 +2005,16 @@ const DROP_WB = {
   "pantszip": '2025-09-26',
   "widejeans totalblack": '2025-11-24',
   "widejeans v.1": '2025-11-24',
-  "screem longsleeve v2 black": '2025-12-30',
+  "screem longsleeve v2 black": '2025-12-29',
+  "screem longsleeve v2 white": '2025-12-29',
+  "zip hoodie smile bl": '2025-12-29',
   "screem longsleeve v2 red": '2025-12-30',
-  "screem longsleeve v2 white": '2025-12-30',
-  "zip hoodie smile bl": '2025-12-30',
   "darksouls longsleeve v2 black": '2026-01-03',
   "darksouls longsleeve v2 red": '2026-01-03',
   "darksouls longsleeve v2 white": '2026-01-03',
+  "zip hoodie hinako gray": '2026-01-19',
   "jacket remov proudofme": '2026-02-03',
   "jacket remov psychpatient": '2026-02-03',
-  "zip hoodie hinako gray": '2026-03-13',
   "denim bomber archive": '2026-03-24',
   "t-shirt bladnes logo red": '2026-07-15',
   "t-shirt bladnes logo black": '2026-07-16',
@@ -2050,7 +2051,7 @@ function dropCell(ckey){
   if (!d) return '—';
   if (d.old) return `<span class="dropold" title="Первая покупка — ${dropFull(d.site)}, в первые дни истории заказов. На сайте товар появился раньше, точной даты нет">до ${dropShort(d.start)}</span>`;
   return `<span title="${d.from === 'wb'
-    ? 'Первое появление на Wildberries (MPStats). Первая продажа на bladnes.com — ' + dropFull(d.site)
+    ? 'Первое появление на Wildberries. Первая продажа на bladnes.com — ' + dropFull(d.site)
     : 'Первая продажа на bladnes.com'}">${dropShort(d.date)}</span>`;
 }
 // строка в карточке товара (над графиком)
